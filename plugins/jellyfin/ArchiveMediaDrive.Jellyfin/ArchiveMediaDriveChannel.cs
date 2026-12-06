@@ -1,12 +1,13 @@
 using ArchiveMediaDrive.Core;
 using MediaBrowser.Controller.Channels;
 using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.Channels;
 using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging;
 
 namespace ArchiveMediaDrive.Jellyfin;
 
-public sealed class ArchiveMediaDriveChannel : IChannel
+public sealed class ArchiveMediaDriveChannel : IChannel, ISupportsMediaProbe
 {
     private readonly ChannelService _channelService;
 
@@ -15,7 +16,7 @@ public sealed class ArchiveMediaDriveChannel : IChannel
 
     public string Name => "ArchiveMediaDrive";
     public string Description => "Internet Archive items, Collections, Favorites, and searches.";
-    public string DataVersion => "1";
+    public string DataVersion => "2";
     public string HomePageUrl => "https://archive.org";
     public ChannelParentalRating ParentalRating => ChannelParentalRating.GeneralAudience;
     public bool IsEnabledFor(string userId)
@@ -23,7 +24,11 @@ public sealed class ArchiveMediaDriveChannel : IChannel
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
         return config.ChannelEnabled;
     }
-    public InternalChannelFeatures GetChannelFeatures() => new();
+    public InternalChannelFeatures GetChannelFeatures() => new()
+    {
+        MediaTypes = new List<ChannelMediaType> { ChannelMediaType.Video, ChannelMediaType.Audio },
+        ContentTypes = new List<ChannelMediaContentType> { ChannelMediaContentType.Movie, ChannelMediaContentType.Clip, ChannelMediaContentType.Song },
+    };
 
     public Task<ChannelItemResult> GetChannelItems(InternalChannelItemQuery query, CancellationToken cancellationToken)
         => _channelService.GetChannelItemsAsync(query, cancellationToken);

@@ -60,16 +60,11 @@ public sealed class ChannelService
         ChannelItemKind.Media => new ChannelItemInfo
         {
             Name = dto.Name,
+            Id = dto.Id,
             Type = ChannelItemType.Media,
+            ContentType = dto.MediaType == "Audio" ? ChannelMediaContentType.Song : ChannelMediaContentType.Movie,
             MediaType = dto.MediaType == "Audio" ? ChannelMediaType.Audio : ChannelMediaType.Video,
-            MediaSources =
-            {
-                new MediaSourceInfo
-                {
-                    Path = dto.MediaUrl ?? "",
-                    Protocol = MediaProtocol.Http,
-                },
-            },
+            MediaSources = { CreateMediaSource(dto) },
         },
         _ => new ChannelItemInfo
         {
@@ -80,4 +75,14 @@ public sealed class ChannelService
         },
     };
 
+    internal static MediaSourceInfo CreateMediaSource(ChannelItemDto dto)
+    {
+        return new MediaSourceInfo
+        {
+            Path = dto.MediaUrl ?? "",
+            Protocol = MediaProtocol.Http,
+            IsRemote = true,
+            SupportsProbing = true,
+        };
+    }
 }

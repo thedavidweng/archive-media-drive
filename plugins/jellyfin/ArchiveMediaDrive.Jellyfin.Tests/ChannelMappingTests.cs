@@ -1,7 +1,9 @@
 using ArchiveMediaDrive.Core;
 using ArchiveMediaDrive.Jellyfin;
 using MediaBrowser.Controller.Channels;
+using MediaBrowser.Model.Channels;
 using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.MediaInfo;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -123,5 +125,57 @@ public sealed class ChannelMappingTests
         var result = await service.GetChannelItemsAsync(new InternalChannelItemQuery { FolderId = "item/alpha/thumbs" }, CancellationToken.None);
 
         Assert.NotEmpty(result.Items);
+    }
+
+    [Fact]
+    public async Task Media_source_is_a_plain_remote_http_source_that_lets_Jellyfin_decide()
+    {
+        var service = CreateService();
+
+        var result = await service.GetChannelItemsAsync(new InternalChannelItemQuery { FolderId = "item/alpha" }, CancellationToken.None);
+
+        var mp4 = Assert.Single(result.Items, i => i.Type == ChannelItemType.Media);
+        var source = Assert.Single(mp4.MediaSources);
+        Assert.Equal(MediaProtocol.Http, source.Protocol);
+        Assert.True(source.IsRemote);
+        Assert.True(source.SupportsProbing);
+        Assert.Contains("archive.org/download/alpha/alpha.mp4", source.Path);
+        Assert.True(string.IsNullOrEmpty(source.Id));
+        Assert.Empty(source.MediaStreams);
+        Assert.Null(source.Container);
+        Assert.Null(source.Bitrate);
+        Assert.Empty(source.RequiredHttpHeaders);
+    }
+
+    [Fact]
+    public async Task Media_items_have_an_id_so_Jellyfin_does_not_merge_them()
+    {
+        var service = CreateService();
+
+        var result = await service.GetChannelItemsAsync(new InternalChannelItemQuery { FolderId = "item/alpha" }, CancellationToken.None);
+
+        var media = result.Items.Where(i => i.Type == ChannelItemType.Media).ToArray();
+        Assert.NotEmpty(media);
+        Assert.All(media, i => Assert.False(string.IsNullOrWhiteSpace(i.Id)));
+        Assert.Equal(media.Length, media.Select(i => i.Id).Distinct().Count());
+    }
+
+    [Fact]
+    public void Channel_asks_Jellyfin_to_probe_the_real_file_so_streams_and_duration_are_known()
+    {
+        var channel = new ArchiveMediaDriveChannel(CreateService());
+
+        Assert.IsAssignableFrom<ISupportsMediaProbe>(channel);
+    }
+
+    [Fact]
+    public void Channel_advertises_video_and_audio_content()
+    {
+        var channel = new ArchiveMediaDriveChannel(CreateService());
+        var features = channel.GetChannelFeatures();
+
+        Assert.Contains(ChannelMediaType.Video, features.MediaTypes);
+        Assert.Contains(ChannelMediaType.Audio, features.MediaTypes);
+        Assert.Contains(ChannelMediaContentType.Movie, features.ContentTypes);
     }
 }
