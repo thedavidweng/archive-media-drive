@@ -16,7 +16,7 @@ public sealed class ChannelMappingTests
         public Task<IReadOnlyList<ResolvedItem>> ResolveAsync(SourceDefinition source, CancellationToken cancellationToken)
             => Task.FromResult<IReadOnlyList<ResolvedItem>>(new[]
             {
-                new ResolvedItem { Identifier = "alpha", Title = "Alpha Picture", Year = 1940 },
+                new ResolvedItem { Identifier = "alpha", Title = "Alpha Picture", Year = 1940, Description = "A test film.", Runtime = "10 min" },
                 new ResolvedItem { Identifier = "beta" },
             });
     }
@@ -94,18 +94,25 @@ public sealed class ChannelMappingTests
     }
 
     [Fact]
-    public async Task Source_folder_lists_each_title_as_a_folder_with_its_real_name()
+    public async Task Source_folder_lists_each_title_as_a_playable_video_with_its_real_name()
     {
         var service = CreateService();
 
         var result = await service.GetChannelItemsAsync(new InternalChannelItemQuery { FolderId = "source/prelinger" }, CancellationToken.None);
 
         Assert.Equal(2, result.Items.Count);
-        Assert.All(result.Items, item => Assert.Equal(ChannelItemType.Folder, item.Type));
-        var alpha = Assert.Single(result.Items, i => i.Id == "item/alpha");
+        Assert.All(result.Items, item => Assert.Equal(ChannelItemType.Media, item.Type));
+        var alpha = Assert.Single(result.Items, i => i.Id == "play/alpha");
         Assert.Equal("Alpha Picture", alpha.Name);
-        var beta = Assert.Single(result.Items, i => i.Id == "item/beta");
+        Assert.Equal(ChannelMediaContentType.Movie, alpha.ContentType);
+        Assert.Equal("https://archive.org/services/img/alpha", alpha.ImageUrl);
+        Assert.Equal(1940, alpha.ProductionYear);
+        Assert.Equal("A test film.", alpha.Overview);
+        Assert.Equal(TimeSpan.FromMinutes(10).Ticks, alpha.RunTimeTicks);
+        Assert.Contains("archive.org/download/alpha/alpha.mp4", Assert.Single(alpha.MediaSources).Path);
+        var beta = Assert.Single(result.Items, i => i.Id == "play/beta");
         Assert.Equal("beta", beta.Name);
+        Assert.Equal("https://archive.org/services/img/beta", beta.ImageUrl);
     }
 
     [Fact]
@@ -127,7 +134,7 @@ public sealed class ChannelMappingTests
         var page = await mapping.GetItemsAsync("source/prelinger", Sources, CancellationToken.None);
 
         Assert.Equal(1, resolver.Calls);
-        Assert.Equal(new[] { "item/alpha", "item/beta" }, page.Items.Select(i => i.Id));
+        Assert.Equal(new[] { "play/alpha", "play/beta" }, page.Items.Select(i => i.Id));
     }
 
     [Fact]
@@ -461,5 +468,58 @@ public sealed class ChannelMappingTests
         Assert.NotNull(first.Warning);
         Assert.NotNull(second.Warning);
         Assert.Equal(1, resolver.Calls);
+    }
+
+    [Fact]
+    public async Task Root_collection_folder_uses_the_collection_thumbnail()
+    {
+        var service = CreateService();
+
+        var result = await service.GetChannelItemsAsync(new InternalChannelItemQuery { FolderId = "" }, CancellationToken.None);
+
+        var prelinger = Assert.Single(result.Items, i => i.Name == "Prelinger");
+        Assert.Equal("https://archive.org/services/img/prelinger", prelinger.ImageUrl);
+        var trip = Assert.Single(result.Items, i => i.Name == "Trip Down");
+        Assert.Equal("https://archive.org/services/img/TripDown1905", trip.ImageUrl);
+    }
+
+    [Fact]
+    public async Task Media_files_reuse_the_item_thumbnail()
+    {
+        var service = CreateService();
+
+        var result = await service.GetChannelItemsAsync(new InternalChannelItemQuery { FolderId = "item/alpha" }, CancellationToken.None);
+
+        Assert.All(result.Items, i => Assert.Equal("https://archive.org/services/img/alpha", i.ImageUrl));
+    }
+
+    [Fact]
+    public void Channel_advertises_primary_images_and_a_new_data_version()
+    {
+        var channel = new ArchiveMediaDriveChannel(CreateService());
+
+        Assert.Equal("3", channel.DataVersion);
+        Assert.Contains(ImageType.Primary, channel.GetSupportedChannelImages());
+    }
+
+    [Fact]
+    public async Task An_item_with_two_distinct_films_stays_a_folder()
+    {
+        var gateway = new PathGateway();
+        gateway.Listings[""] = new List<RawNode>
+        {
+            F("reel1.mp4", "h.264", 50_000_000),
+            F("reel2.mp4", "h.264", 50_000_000),
+        };
+        var store = new FakeStore();
+        var refresh = new SourceRefreshService(new FakeResolver(), store);
+        var mapping = new ChannelMappingService(refresh, store, gateway);
+        var service = new ChannelService(mapping, () => Sources, NullLogger<ChannelService>.Instance);
+
+        var result = await service.GetChannelItemsAsync(new InternalChannelItemQuery { FolderId = "source/prelinger" }, CancellationToken.None);
+
+        var alpha = Assert.Single(result.Items, i => i.Name == "Alpha Picture");
+        Assert.Equal(ChannelItemType.Folder, alpha.Type);
+        Assert.Equal("item/alpha", alpha.Id);
     }
 }

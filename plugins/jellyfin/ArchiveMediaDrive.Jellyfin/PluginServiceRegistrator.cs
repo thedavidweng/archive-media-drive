@@ -49,6 +49,8 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
 
         serviceCollection.AddSingleton<IDiagnosticsPackageBuilder, DiagnosticsPackageBuilder>();
 
+        serviceCollection.AddSingleton<IArchiveFileCatalog>(sp =>
+            new ArchiveFileCatalog(sp.GetRequiredService<HttpClient>(), Path.Combine(GetDataDirectory(sp), "files")));
         serviceCollection.AddSingleton<ChannelMappingService>();
 
         serviceCollection.AddSingleton<IReadOnlyList<SourceDefinition>>(_ =>

@@ -16,7 +16,7 @@ public sealed class ArchiveMediaDriveChannel : IChannel, ISupportsMediaProbe
 
     public string Name => "ArchiveMediaDrive";
     public string Description => "Internet Archive items, Collections, Favorites, and searches.";
-    public string DataVersion => "2";
+    public string DataVersion => "3";
     public string HomePageUrl => "https://archive.org";
     public ChannelParentalRating ParentalRating => ChannelParentalRating.GeneralAudience;
     public bool IsEnabledFor(string userId)
@@ -35,5 +35,5 @@ public sealed class ArchiveMediaDriveChannel : IChannel, ISupportsMediaProbe
 
     public Task<DynamicImageResponse> GetChannelImage(ImageType type, CancellationToken cancellationToken)
         => Task.FromResult(new DynamicImageResponse { HasImage = false });
-    public IEnumerable<ImageType> GetSupportedChannelImages() => Array.Empty<ImageType>();
+    public IEnumerable<ImageType> GetSupportedChannelImages() => new[] { ImageType.Primary };
 }

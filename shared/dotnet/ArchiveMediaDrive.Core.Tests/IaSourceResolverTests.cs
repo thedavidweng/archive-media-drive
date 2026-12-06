@@ -266,7 +266,7 @@ public sealed class IaSourceResolverTests
     }
 
     [Fact]
-    public async Task Collection_scrape_request_asks_for_title_and_year_fields()
+    public async Task Collection_scrape_request_asks_for_title_and_metadata_fields()
     {
         var captured = string.Empty;
         var handler = new FakeHandler(req =>
@@ -276,7 +276,7 @@ public sealed class IaSourceResolverTests
             {
                 items = new[]
                 {
-                    new { identifier = "YourTown1940", title = "Your Town", year = 1940 },
+                    new { identifier = "YourTown1940", title = "Your Town", year = 1940, description = "A civic film.", runtime = "10 min" },
                 },
                 count = 1,
                 total = 1,
@@ -291,23 +291,31 @@ public sealed class IaSourceResolverTests
         Assert.Contains("fields=", captured);
         Assert.Contains("title", captured);
         Assert.Contains("year", captured);
+        Assert.Contains("description", captured);
         var item = Assert.Single(result);
         Assert.Equal("YourTown1940", item.Identifier);
         Assert.Equal("Your Town", item.Title);
         Assert.Equal(1940, item.Year);
+        Assert.Equal("A civic film.", item.Description);
+        Assert.Equal("10 min", item.Runtime);
     }
 
     [Fact]
-    public void ReadItem_parses_year_from_identifier_when_the_metadata_has_none()
+    public void ReadItem_truncates_long_descriptions_and_parses_year_from_identifier()
     {
+        var description = string.Join(" ", Enumerable.Repeat("word", 400));
         using var doc = JsonDocument.Parse(JsonSerializer.Serialize(new
         {
             identifier = "YourThri1948",
             title = "Your Thrift Ways",
+            description,
         }));
         var item = IaSourceResolver.ReadItem(doc.RootElement);
         Assert.NotNull(item);
         Assert.Equal("Your Thrift Ways", item!.Title);
         Assert.Equal(1948, item.Year);
+        Assert.True(item.Description!.Length <= ArchiveItemPresentation.MaxDescriptionLength + 1);
+        Assert.EndsWith("…", item.Description);
     }
 }
+

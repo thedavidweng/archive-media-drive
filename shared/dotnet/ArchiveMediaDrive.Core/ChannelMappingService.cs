@@ -15,6 +15,11 @@ public sealed class ChannelItemDto
     public string? MediaUrl { get; init; }
     public long? Size { get; init; }
     public string? Format { get; init; }
+    public string? ImageUrl { get; init; }
+    public string? Overview { get; init; }
+    public int? ProductionYear { get; init; }
+    public long? RunTimeTicks { get; init; }
+    public string? Identifier { get; init; }
 }
 
 public sealed class ChannelPageResult
@@ -57,6 +62,7 @@ public sealed class ChannelMappingService
     private readonly SourceRefreshService _refresh;
     private readonly ISourceSnapshotStore _store;
     private readonly IRcloneGateway _gateway;
+    private readonly IArchiveFileCatalog? _files;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _sourceLocks = new();
     private readonly object _backgroundLock = new();
     private readonly Dictionary<string, Task> _backgroundRefreshes = new(StringComparer.Ordinal);
@@ -66,11 +72,13 @@ public sealed class ChannelMappingService
     public ChannelMappingService(
         SourceRefreshService refresh,
         ISourceSnapshotStore store,
-        IRcloneGateway gateway)
+        IRcloneGateway gateway,
+        IArchiveFileCatalog? files = null)
     {
         _refresh = refresh;
         _store = store;
         _gateway = gateway;
+        _files = files;
     }
 
     public async Task<ChannelPageResult> GetItemsAsync(string folderId, IReadOnlyList<SourceDefinition> sources, CancellationToken cancellationToken)
@@ -99,6 +107,8 @@ public sealed class ChannelMappingService
                 Name = s.Name,
                 Id = $"source/{s.Id}",
                 Kind = ChannelItemKind.Folder,
+                Identifier = TrySourceIdentifier(s),
+                ImageUrl = ArchiveItemPresentation.ThumbnailUrl(TrySourceIdentifier(s)),
             })
             .ToList();
 
@@ -115,18 +125,20 @@ public sealed class ChannelMappingService
 
         if (CatalogGrouping.ShouldGroup(catalog.Count))
         {
+            var thumbnail = ArchiveItemPresentation.ThumbnailUrl(TrySourceIdentifier(source));
             var folders = CatalogGrouping.BuildGroups(catalog)
                 .Select(g => new ChannelItemDto
                 {
                     Name = $"{g.Name} ({g.Count})",
                     Id = $"group/{source.Id}/{g.Key}",
                     Kind = ChannelItemKind.Folder,
+                    ImageUrl = thumbnail,
                 })
                 .ToList();
             return new ChannelPageResult { Items = folders, Warning = warning };
         }
 
-        return new ChannelPageResult { Items = ToItemFolders(catalog), Warning = warning };
+        return new ChannelPageResult { Items = await ToPlayableDtosAsync(catalog, cancellationToken), Warning = warning };
     }
 
     private async Task<ChannelPageResult> ListGroupAsync(string groupPath, IReadOnlyList<SourceDefinition> sources, CancellationToken cancellationToken)
@@ -140,18 +152,108 @@ public sealed class ChannelMappingService
             return new ChannelPageResult();
 
         var (catalog, warning) = await GetCatalogAsync(source, cancellationToken);
-        return new ChannelPageResult { Items = ToItemFolders(CatalogGrouping.SelectGroup(catalog, parts[1])), Warning = warning };
+        return new ChannelPageResult { Items = await ToPlayableDtosAsync(CatalogGrouping.SelectGroup(catalog, parts[1]), cancellationToken), Warning = warning };
     }
 
-    private static List<ChannelItemDto> ToItemFolders(IReadOnlyList<ResolvedItem> catalog)
-        => catalog
-            .Select(entry => new ChannelItemDto
+    private async Task<List<ChannelItemDto>> ToPlayableDtosAsync(IReadOnlyList<ResolvedItem> catalog, CancellationToken cancellationToken)
+    {
+        var result = new ChannelItemDto[catalog.Count];
+        using var gate = new SemaphoreSlim(8);
+        var tasks = new Task[catalog.Count];
+        for (var i = 0; i < catalog.Count; i++)
+        {
+            var index = i;
+            var entry = catalog[i];
+            tasks[i] = Task.Run(async () =>
+            {
+                await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    result[index] = await ToPlayableDtoAsync(entry, cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            }, cancellationToken);
+        }
+
+        await Task.WhenAll(tasks).ConfigureAwait(false);
+        return result.ToList();
+    }
+
+    private async Task<ChannelItemDto> ToPlayableDtoAsync(ResolvedItem entry, CancellationToken cancellationToken)
+    {
+        var folder = new ChannelItemDto
+        {
+            Name = entry.DisplayName,
+            Id = $"item/{entry.Identifier}",
+            Kind = ChannelItemKind.Folder,
+            Identifier = entry.Identifier,
+            ImageUrl = ArchiveItemPresentation.ThumbnailUrl(entry.Identifier),
+            Overview = entry.Description,
+            ProductionYear = entry.Year,
+            RunTimeTicks = ArchiveItemPresentation.ParseRuntimeTicks(entry.Runtime),
+        };
+
+        try
+        {
+            IReadOnlyList<RawNode> nodes;
+            if (_files is not null)
+                nodes = await _files.ListRootAsync(entry.Identifier, cancellationToken).ConfigureAwait(false);
+            else
+                nodes = await _gateway.ListAsync(entry.Identifier, "", cancellationToken).ConfigureAwait(false);
+
+            var videos = nodes.Where(n => n.Kind != RawNodeKind.Directory && IsVideo(n)).ToList();
+            if (ArchiveItemPresentation.HasMultipleDistinctVideos(videos))
+                return folder;
+
+            var playable = videos.Count > 0
+                ? videos
+                : nodes.Where(n => n.Kind != RawNodeKind.Directory && IsAudio(n)).ToList();
+            var best = ArchiveItemPresentation.SelectPreferredPlayable(playable, atItemRoot: true).FirstOrDefault();
+            if (best is null)
+                return folder;
+
+            return new ChannelItemDto
             {
                 Name = entry.DisplayName,
-                Id = $"item/{entry.Identifier}",
-                Kind = ChannelItemKind.Folder,
-            })
-            .ToList();
+                Id = $"play/{entry.Identifier}",
+                Kind = ChannelItemKind.Media,
+                MediaType = GetMediaType(best.Name),
+                MediaUrl = ArchiveItemPresentation.DownloadUrl(entry.Identifier, best.Path),
+                Size = best.Size,
+                Format = best.Format,
+                Identifier = entry.Identifier,
+                ImageUrl = folder.ImageUrl,
+                Overview = folder.Overview,
+                ProductionYear = folder.ProductionYear,
+                RunTimeTicks = folder.RunTimeTicks,
+            };
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            return folder;
+        }
+    }
+
+    private static string? TrySourceIdentifier(SourceDefinition source)
+    {
+        if (source.Kind is not (SourceKind.Collection or SourceKind.Item))
+            return null;
+        try
+        {
+            return SourceNormalizer.NormalizeValue(source.Kind, source.Value);
+        }
+        catch (SourceContractException)
+        {
+            return null;
+        }
+    }
 
     private static TimeSpan MaxAge(SourceDefinition source)
         => TimeSpan.FromMinutes(source.RefreshMinutes > 0 ? source.RefreshMinutes : 360);
@@ -262,6 +364,7 @@ public sealed class ChannelMappingService
         var identifier = parts[0];
         var relativePath = parts.Length > 1 ? parts[1] : "";
         var atRoot = string.IsNullOrEmpty(relativePath);
+        var imageUrl = ArchiveItemPresentation.ThumbnailUrl(identifier);
 
         var nodes = await _gateway.ListAsync(identifier, relativePath, cancellationToken);
         var candidateFolders = nodes.Where(n => n.Kind == RawNodeKind.Directory && !IsJunkFolder(n.Name)).ToList();
@@ -288,6 +391,8 @@ public sealed class ChannelMappingService
                 Name = node.Name,
                 Id = $"item/{identifier}/{node.Path}",
                 Kind = ChannelItemKind.Folder,
+                Identifier = identifier,
+                ImageUrl = imageUrl,
             });
         }
 
@@ -303,6 +408,8 @@ public sealed class ChannelMappingService
                 MediaUrl = url.ToString(),
                 Size = node.Size,
                 Format = node.Format,
+                Identifier = identifier,
+                ImageUrl = imageUrl,
             });
         }
 

@@ -56,32 +56,40 @@ public sealed class ChannelService
         }
     }
 
-    private static ChannelItemInfo MapToChannelItemInfo(ChannelItemDto dto) => dto.Kind switch
+    private static ChannelItemInfo MapToChannelItemInfo(ChannelItemDto dto)
     {
-        ChannelItemKind.Folder => new ChannelItemInfo
+        var imageUrl = dto.ImageUrl ?? ArchiveItemPresentation.ThumbnailUrl(dto.Identifier);
+        if (dto.Kind == ChannelItemKind.Media)
+        {
+            return new ChannelItemInfo
+            {
+                Name = dto.Name,
+                Id = dto.Id,
+                Type = ChannelItemType.Media,
+                ContentType = dto.MediaType == "Audio" ? ChannelMediaContentType.Song : ChannelMediaContentType.Movie,
+                MediaType = dto.MediaType == "Audio" ? ChannelMediaType.Audio : ChannelMediaType.Video,
+                ImageUrl = imageUrl,
+                Overview = dto.Overview,
+                ProductionYear = dto.ProductionYear,
+                RunTimeTicks = dto.RunTimeTicks,
+                HomePageUrl = ArchiveItemPresentation.DetailsUrl(dto.Identifier),
+                MediaSources = { CreateMediaSource(dto) },
+            };
+        }
+
+        return new ChannelItemInfo
         {
             Name = dto.Name,
             Type = ChannelItemType.Folder,
             FolderType = ChannelFolderType.Container,
             Id = dto.Id,
-        },
-        ChannelItemKind.Media => new ChannelItemInfo
-        {
-            Name = dto.Name,
-            Id = dto.Id,
-            Type = ChannelItemType.Media,
-            ContentType = dto.MediaType == "Audio" ? ChannelMediaContentType.Song : ChannelMediaContentType.Movie,
-            MediaType = dto.MediaType == "Audio" ? ChannelMediaType.Audio : ChannelMediaType.Video,
-            MediaSources = { CreateMediaSource(dto) },
-        },
-        _ => new ChannelItemInfo
-        {
-            Name = dto.Name,
-            Type = ChannelItemType.Folder,
-            FolderType = ChannelFolderType.Container,
-            Id = dto.Id,
-        },
-    };
+            ImageUrl = imageUrl,
+            Overview = dto.Overview,
+            ProductionYear = dto.ProductionYear,
+            RunTimeTicks = dto.RunTimeTicks,
+            HomePageUrl = ArchiveItemPresentation.DetailsUrl(dto.Identifier),
+        };
+    }
 
     internal static MediaSourceInfo CreateMediaSource(ChannelItemDto dto)
     {
@@ -90,6 +98,7 @@ public sealed class ChannelService
             Path = dto.MediaUrl ?? "",
             Protocol = MediaProtocol.Http,
             IsRemote = true,
+            RunTimeTicks = dto.RunTimeTicks,
             SupportsProbing = true,
         };
     }

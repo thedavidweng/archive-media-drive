@@ -8,7 +8,7 @@ public sealed class IaSourceResolver : IIaSourceResolver
     private const string SearchEndpoint = "https://archive.org/services/search/v1/scrape";
     private const int PageSize = 5000;
     private const int MaxPagesSafety = 200;
-    private const string SearchFields = "identifier,title,year,date";
+    private const string SearchFields = "identifier,title,year,date,description,runtime";
 
     private readonly HttpClient _httpClient;
     private readonly string _userAgent;
@@ -91,6 +91,8 @@ public sealed class IaSourceResolver : IIaSourceResolver
             Identifier = identifier!,
             Title = string.IsNullOrWhiteSpace(title) ? null : title,
             Year = ReadYear(entry) ?? ArchiveItemPresentation.ParseYearValue(identifier) ?? ArchiveItemPresentation.ParseYearValue(title),
+            Description = ArchiveItemPresentation.TruncateDescription(ReadString(entry, "description")),
+            Runtime = ReadString(entry, "runtime") ?? ReadString(entry, "length"),
         };
     }
 
