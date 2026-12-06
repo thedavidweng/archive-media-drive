@@ -93,6 +93,7 @@ public sealed class SourceRefreshServiceTests
 
         Assert.Empty(snapshot.Identifiers);
         Assert.Contains("archive down", snapshot.LastError);
+        Assert.Equal(DateTimeOffset.MinValue, snapshot.RefreshedAt);
     }
 
     [Fact]

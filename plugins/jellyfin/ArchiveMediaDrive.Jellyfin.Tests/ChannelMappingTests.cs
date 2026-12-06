@@ -374,4 +374,63 @@ public sealed class ChannelMappingTests
     {
         Assert.Equal(expected, ChannelMappingService.IsVideo(new RawNode { Kind = RawNodeKind.File, Name = name, Format = format }));
     }
+
+    private sealed class FlakyResolver : IIaSourceResolver
+    {
+        public int Calls;
+        public bool Fail = true;
+
+        public Task<IReadOnlyList<string>> ResolveAsync(SourceDefinition source, CancellationToken cancellationToken)
+        {
+            Calls++;
+            if (Fail) throw new SourceContractException("Internet Archive search failed: 507 InsufficientStorage");
+            return Task.FromResult<IReadOnlyList<string>>(new[] { "alpha", "beta" });
+        }
+    }
+
+    [Fact]
+    public async Task Source_folder_failure_is_reported_not_returned_as_an_empty_list()
+    {
+        var resolver = new FlakyResolver();
+        var store = new FakeStore();
+        var mapping = new ChannelMappingService(new SourceRefreshService(resolver, store), store, new FakeGateway());
+        var service = new ChannelService(mapping, () => Sources, NullLogger<ChannelService>.Instance);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.GetChannelItemsAsync(new InternalChannelItemQuery { FolderId = "source/prelinger" }, CancellationToken.None));
+
+        Assert.Contains("507", ex.Message);
+    }
+
+    [Fact]
+    public async Task Failed_source_refresh_is_retried_instead_of_waiting_for_the_refresh_interval()
+    {
+        var resolver = new FlakyResolver();
+        var store = new FakeStore();
+        await store.SaveAsync(new SourceSnapshot("prelinger", "collection:prelinger", Array.Empty<string>(),
+            DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddMinutes(-5), 0, "Internet Archive search failed: 507"), CancellationToken.None);
+        resolver.Fail = false;
+        var mapping = new ChannelMappingService(new SourceRefreshService(resolver, store), store, new FakeGateway());
+        var service = new ChannelService(mapping, () => Sources, NullLogger<ChannelService>.Instance);
+
+        var result = await service.GetChannelItemsAsync(new InternalChannelItemQuery { FolderId = "source/prelinger" }, CancellationToken.None);
+
+        Assert.Equal(2, result.Items.Count);
+        Assert.Equal(1, resolver.Calls);
+    }
+
+    [Fact]
+    public async Task Failed_refresh_is_not_hammered_on_every_click()
+    {
+        var resolver = new FlakyResolver();
+        var store = new FakeStore();
+        var mapping = new ChannelMappingService(new SourceRefreshService(resolver, store), store, new FakeGateway());
+
+        var first = await mapping.GetItemsAsync("source/prelinger", Sources, CancellationToken.None);
+        var second = await mapping.GetItemsAsync("source/prelinger", Sources, CancellationToken.None);
+
+        Assert.NotNull(first.Warning);
+        Assert.NotNull(second.Warning);
+        Assert.Equal(1, resolver.Calls);
+    }
 }

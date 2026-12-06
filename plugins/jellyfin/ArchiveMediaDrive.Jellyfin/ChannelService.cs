@@ -30,6 +30,14 @@ public sealed class ChannelService
         {
             var sources = _getSources();
             var page = await _mapping.GetItemsAsync(query.FolderId ?? "", sources, cancellationToken);
+
+            if (page.Warning is not null)
+            {
+                _logger.LogWarning("ArchiveMediaDrive source refresh problem for folder {FolderId}: {Warning}", query.FolderId, page.Warning);
+                if (page.Items.Count == 0)
+                    throw new InvalidOperationException($"Internet Archive source could not be loaded: {page.Warning}");
+            }
+
             var all = page.Items
                 .Where(i => i.Kind != ChannelItemKind.NonPlayable)
                 .Select(MapToChannelItemInfo)
@@ -44,7 +52,7 @@ public sealed class ChannelService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError(ex, "Failed to get channel items for folder {FolderId}", query.FolderId);
-            return new ChannelItemResult { Items = new List<ChannelItemInfo>(), TotalRecordCount = 0 };
+            throw;
         }
     }
 

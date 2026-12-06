@@ -98,6 +98,13 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddTransient<ArchiveMediaDriveController>();
 
         serviceCollection.AddHostedService<ManagedLibraryHostedService>();
+
+        serviceCollection.AddSingleton<SourceWarmupHostedService>(sp => new SourceWarmupHostedService(
+            sp.GetRequiredService<ChannelMappingService>(),
+            () => LoadSources(Plugin.Instance?.Configuration.SourcesJson ?? "[]"),
+            () => Plugin.Instance?.Configuration ?? new PluginConfiguration(),
+            sp.GetRequiredService<ILogger<SourceWarmupHostedService>>()));
+        serviceCollection.AddHostedService(sp => sp.GetRequiredService<SourceWarmupHostedService>());
     }
 
     internal const string DataFolderName = "ArchiveMediaDrive";

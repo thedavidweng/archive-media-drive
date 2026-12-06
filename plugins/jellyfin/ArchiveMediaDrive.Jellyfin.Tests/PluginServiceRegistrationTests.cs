@@ -62,6 +62,18 @@ public sealed class PluginServiceRegistrationTests : IDisposable
     }
 
     [Fact]
+    public void Warm_up_service_is_registered_as_a_hosted_service()
+    {
+        var services = new ServiceCollection();
+        new PluginServiceRegistrator().RegisterServices(services, new StubApplicationHost());
+
+        Assert.Contains(services, d =>
+            d.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService)
+            && d.ImplementationFactory is not null);
+        Assert.Contains(services, d => d.ServiceType == typeof(SourceWarmupHostedService));
+    }
+
+    [Fact]
     public void Channel_is_discoverable_the_way_Jellyfin_12_ChannelManager_receives_it()
     {
         Assert.Null(Plugin.Instance);

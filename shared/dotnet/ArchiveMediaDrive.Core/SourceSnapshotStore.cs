@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 
@@ -64,7 +65,7 @@ public sealed class SourceRefreshService
                 source.Id,
                 query,
                 preserved,
-                previous?.RefreshedAt ?? now,
+                previous?.RefreshedAt ?? DateTimeOffset.MinValue,
                 now,
                 preserved.Count,
                 LastError: ex.Message);
@@ -101,6 +102,9 @@ public static class SourceQuery
 public sealed class FileSystemSourceSnapshotStore : ISourceSnapshotStore
 {
     private readonly string _storeDirectory;
+    private readonly ConcurrentDictionary<string, CachedSnapshot> _cache = new(StringComparer.OrdinalIgnoreCase);
+
+    private sealed record CachedSnapshot(long LastWriteTicks, long Length, SourceSnapshot Snapshot);
 
     public FileSystemSourceSnapshotStore(string storeDirectory)
     {
@@ -113,8 +117,18 @@ public sealed class FileSystemSourceSnapshotStore : ISourceSnapshotStore
         if (!File.Exists(path))
             return Task.FromResult<SourceSnapshot?>(null);
 
+        var info = new FileInfo(path);
+        if (_cache.TryGetValue(path, out var cached)
+            && cached.LastWriteTicks == info.LastWriteTimeUtc.Ticks
+            && cached.Length == info.Length)
+        {
+            return Task.FromResult<SourceSnapshot?>(cached.Snapshot);
+        }
+
         var json = File.ReadAllText(path);
         var snapshot = JsonSerializer.Deserialize<SourceSnapshot>(json, ArchiveMediaDriveJson.Options);
+        if (snapshot is not null)
+            _cache[path] = new CachedSnapshot(info.LastWriteTimeUtc.Ticks, info.Length, snapshot);
         return Task.FromResult(snapshot);
     }
 
@@ -140,6 +154,9 @@ public sealed class FileSystemSourceSnapshotStore : ISourceSnapshotStore
                 File.Move(temp, path);
             }
         }, cancellationToken);
+
+        var written = new FileInfo(path);
+        _cache[path] = new CachedSnapshot(written.LastWriteTimeUtc.Ticks, written.Length, snapshot);
     }
 
     private string GetPath(string sourceId)

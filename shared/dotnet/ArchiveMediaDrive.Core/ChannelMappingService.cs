@@ -20,6 +20,7 @@ public sealed class ChannelItemDto
 public sealed class ChannelPageResult
 {
     public IReadOnlyList<ChannelItemDto> Items { get; init; } = Array.Empty<ChannelItemDto>();
+    public string? Warning { get; init; }
 }
 
 public sealed class ChannelMappingService
@@ -51,10 +52,16 @@ public sealed class ChannelMappingService
 
     private const int MaxFoldersToInspect = 25;
 
+    internal static readonly TimeSpan FailedRefreshRetryDelay = TimeSpan.FromSeconds(60);
+
     private readonly SourceRefreshService _refresh;
     private readonly ISourceSnapshotStore _store;
     private readonly IRcloneGateway _gateway;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _sourceLocks = new();
+    private readonly object _backgroundLock = new();
+    private readonly Dictionary<string, Task> _backgroundRefreshes = new(StringComparer.Ordinal);
+
+    public event Action<string>? RefreshCompleted;
 
     public ChannelMappingService(
         SourceRefreshService refresh,
@@ -101,7 +108,7 @@ public sealed class ChannelMappingService
         if (source is null)
             return new ChannelPageResult();
 
-        var identifiers = await GetIdentifiersAsync(source, cancellationToken);
+        var (identifiers, warning) = await GetIdentifiersAsync(source, cancellationToken);
         var items = identifiers
             .Select(id => new ChannelItemDto
             {
@@ -111,31 +118,102 @@ public sealed class ChannelMappingService
             })
             .ToList();
 
-        return new ChannelPageResult { Items = items };
+        return new ChannelPageResult { Items = items, Warning = warning };
     }
 
-    private async Task<IReadOnlyList<string>> GetIdentifiersAsync(SourceDefinition source, CancellationToken cancellationToken)
+    private static TimeSpan MaxAge(SourceDefinition source)
+        => TimeSpan.FromMinutes(source.RefreshMinutes > 0 ? source.RefreshMinutes : 360);
+
+    private static bool NeedsRefresh(SourceSnapshot snapshot, SourceDefinition source, DateTimeOffset now, TimeSpan lookAhead = default)
+        => snapshot.LastError is not null
+            ? now - snapshot.LastAttempt >= FailedRefreshRetryDelay
+            : now + lookAhead - snapshot.RefreshedAt >= MaxAge(source);
+
+    private async Task<(IReadOnlyList<string> Identifiers, string? Warning)> GetIdentifiersAsync(SourceDefinition source, CancellationToken cancellationToken)
     {
         if (source.Kind == SourceKind.Item)
-            return new[] { SourceNormalizer.NormalizeValue(SourceKind.Item, source.Value) };
+            return (new[] { SourceNormalizer.NormalizeValue(SourceKind.Item, source.Value) }, null);
 
-        var maxAge = TimeSpan.FromMinutes(source.RefreshMinutes > 0 ? source.RefreshMinutes : 360);
+        var snapshot = await _store.GetAsync(source.Id, cancellationToken);
+        var now = DateTimeOffset.UtcNow;
 
+        if (snapshot is { Identifiers.Count: > 0 } good)
+        {
+            if (NeedsRefresh(good, source, now))
+                StartBackgroundRefresh(source);
+            return (good.Identifiers, good.LastError);
+        }
+
+        if (snapshot is { LastError: not null } failed && now - failed.LastAttempt < FailedRefreshRetryDelay)
+            return (failed.Identifiers, failed.LastError);
+
+        if (snapshot is { LastError: null } fresh && now - fresh.RefreshedAt < MaxAge(source))
+            return (fresh.Identifiers, null);
+
+        var refreshed = await RefreshSourceAsync(source, onlyIfStale: false, cancellationToken);
+        return (refreshed.Identifiers, refreshed.LastError);
+    }
+
+    public async Task<SourceSnapshot> RefreshSourceAsync(SourceDefinition source, bool onlyIfStale, CancellationToken cancellationToken, TimeSpan lookAhead = default)
+    {
         var gate = _sourceLocks.GetOrAdd(source.Id, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken);
         try
         {
-            var snapshot = await _store.GetAsync(source.Id, cancellationToken);
-            if (snapshot is not null && DateTimeOffset.UtcNow - snapshot.RefreshedAt < maxAge)
-                return snapshot.Identifiers;
+            var current = await _store.GetAsync(source.Id, cancellationToken);
+            var now = DateTimeOffset.UtcNow;
+            if (current is not null)
+            {
+                var skip = onlyIfStale
+                    ? !NeedsRefresh(current, source, now, lookAhead)
+                    : current.LastError is null && current.Identifiers.Count > 0 && now - current.RefreshedAt < TimeSpan.FromSeconds(30);
+                if (skip)
+                    return current;
+            }
 
             var refreshed = await _refresh.RefreshAsync(source, cancellationToken);
-            return refreshed.Identifiers;
+            RefreshCompleted?.Invoke(refreshed.LastError is null
+                ? $"{source.Id}: refreshed, {refreshed.Count} items"
+                : $"{source.Id}: refresh failed ({refreshed.LastError}); keeping {refreshed.Identifiers.Count} items");
+            return refreshed;
         }
         finally
         {
             gate.Release();
         }
+    }
+
+    private void StartBackgroundRefresh(SourceDefinition source)
+    {
+        lock (_backgroundLock)
+        {
+            if (_backgroundRefreshes.ContainsKey(source.Id))
+                return;
+
+            _backgroundRefreshes[source.Id] = Task.Run(async () =>
+            {
+                try
+                {
+                    await RefreshSourceAsync(source, onlyIfStale: true, CancellationToken.None);
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    lock (_backgroundLock)
+                        _backgroundRefreshes.Remove(source.Id);
+                }
+            });
+        }
+    }
+
+    public Task WaitForBackgroundRefreshesAsync()
+    {
+        Task[] running;
+        lock (_backgroundLock)
+            running = _backgroundRefreshes.Values.ToArray();
+        return Task.WhenAll(running);
     }
 
     private async Task<ChannelPageResult> ListFilesInItemAsync(string itemPath, CancellationToken cancellationToken)
