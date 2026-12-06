@@ -54,11 +54,25 @@ public sealed class ChannelMappingTests
         new SourceDefinition { Id = "tripdown", Name = "Trip Down", Kind = SourceKind.Item, Value = "TripDown1905" },
     };
 
-    private static ChannelService CreateService()
+    private sealed class ConfigurableGateway : IRcloneGateway
+    {
+        public List<RawNode> Nodes { get; } = new();
+
+        public Task<IReadOnlyList<RawNode>> ListAsync(string identifier, string relativePath, CancellationToken cancellationToken)
+            => Task.FromResult<IReadOnlyList<RawNode>>(Nodes);
+
+        public Task<Uri> GetPublicLinkAsync(string identifier, string relativePath, CancellationToken cancellationToken)
+            => Task.FromResult(new Uri($"https://archive.org/download/{identifier}/{relativePath}"));
+
+        public Task<RcloneProbe> ProbeAsync(CancellationToken cancellationToken)
+            => Task.FromResult(new RcloneProbe { Version = "v1.74.4", Platform = "linux", Architecture = "arm64" });
+    }
+
+    private static ChannelService CreateService(IRcloneGateway? gateway = null)
     {
         var store = new FakeStore();
         var refresh = new SourceRefreshService(new FakeResolver(), store);
-        var mapping = new ChannelMappingService(refresh, store, new FakeGateway());
+        var mapping = new ChannelMappingService(refresh, store, gateway ?? new FakeGateway());
         return new ChannelService(mapping, () => Sources, NullLogger<ChannelService>.Instance);
     }
 
@@ -88,20 +102,15 @@ public sealed class ChannelMappingTests
     }
 
     [Fact]
-    public async Task Item_folder_lists_files_and_directories_from_rclone()
+    public async Task Item_folder_lists_the_video_and_hides_the_thumbs_folder_and_subtitles()
     {
         var service = CreateService();
 
         var result = await service.GetChannelItemsAsync(new InternalChannelItemQuery { FolderId = "item/alpha" }, CancellationToken.None);
 
-        Assert.Equal(2, result.Items.Count);
-        var mp4 = result.Items.FirstOrDefault(i => i.Name == "alpha.mp4");
-        Assert.NotNull(mp4);
-        Assert.Equal(ChannelItemType.Media, mp4!.Type);
-
-        var thumbs = result.Items.FirstOrDefault(i => i.Name == "thumbs");
-        Assert.NotNull(thumbs);
-        Assert.Equal(ChannelItemType.Folder, thumbs!.Type);
+        var mp4 = Assert.Single(result.Items);
+        Assert.Equal("alpha.mp4", mp4.Name);
+        Assert.Equal(ChannelItemType.Media, mp4.Type);
     }
 
     [Fact]
@@ -177,5 +186,192 @@ public sealed class ChannelMappingTests
         Assert.Contains(ChannelMediaType.Video, features.MediaTypes);
         Assert.Contains(ChannelMediaType.Audio, features.MediaTypes);
         Assert.Contains(ChannelMediaContentType.Movie, features.ContentTypes);
+    }
+
+    [Fact]
+    public async Task Item_root_keeps_only_the_preferred_mp4()
+    {
+        var gateway = new ConfigurableGateway
+        {
+            Nodes =
+            {
+                new RawNode { Kind = RawNodeKind.File, Name = "film_512kb.mp4", Path = "film_512kb.mp4", Size = 5_000_000, Format = "MPEG4" },
+                new RawNode { Kind = RawNodeKind.File, Name = "film.mpeg", Path = "film.mpeg", Size = 80_000_000, Format = "MPEG" },
+                new RawNode { Kind = RawNodeKind.File, Name = "film.mp3", Path = "film.mp3", Size = 3_000_000, Format = "MP3" },
+                new RawNode { Kind = RawNodeKind.File, Name = "film.mp4", Path = "film.mp4", Size = 40_000_000, Format = "h.264" },
+                new RawNode { Kind = RawNodeKind.Directory, Name = "extras", Path = "extras" },
+            },
+        };
+        var service = CreateService(gateway);
+
+        var result = await service.GetChannelItemsAsync(new InternalChannelItemQuery { FolderId = "item/alpha" }, CancellationToken.None);
+
+        var media = result.Items.Where(i => i.Type == ChannelItemType.Media).ToArray();
+        var file = Assert.Single(media);
+        Assert.Equal("film.mp4", file.Name);
+        Assert.Equal(ChannelMediaContentType.Movie, file.ContentType);
+        Assert.Equal(ChannelMediaType.Video, file.MediaType);
+        Assert.Contains(result.Items, i => i.Name == "extras" && i.Type == ChannelItemType.Folder);
+    }
+
+    [Fact]
+    public async Task Subdirectory_keeps_every_playable_file()
+    {
+        var gateway = new ConfigurableGateway
+        {
+            Nodes =
+            {
+                new RawNode { Kind = RawNodeKind.File, Name = "clip.mp4", Path = "extras/clip.mp4", Size = 1000, Format = "MPEG4" },
+                new RawNode { Kind = RawNodeKind.File, Name = "clip.mpeg", Path = "extras/clip.mpeg", Size = 2000, Format = "MPEG" },
+            },
+        };
+        var service = CreateService(gateway);
+
+        var result = await service.GetChannelItemsAsync(new InternalChannelItemQuery { FolderId = "item/alpha/extras" }, CancellationToken.None);
+
+        Assert.Equal(2, result.Items.Count(i => i.Type == ChannelItemType.Media));
+    }
+
+    private sealed class PathGateway : IRcloneGateway
+    {
+        public Dictionary<string, List<RawNode>> Listings { get; } = new();
+        public List<string> Asked { get; } = new();
+
+        public Task<IReadOnlyList<RawNode>> ListAsync(string identifier, string relativePath, CancellationToken cancellationToken)
+        {
+            Asked.Add(relativePath);
+            return Task.FromResult<IReadOnlyList<RawNode>>(Listings.TryGetValue(relativePath, out var l) ? l : new List<RawNode>());
+        }
+
+        public Task<Uri> GetPublicLinkAsync(string identifier, string relativePath, CancellationToken cancellationToken)
+            => Task.FromResult(new Uri($"https://archive.org/download/{identifier}/{relativePath}"));
+
+        public Task<RcloneProbe> ProbeAsync(CancellationToken cancellationToken)
+            => Task.FromResult(new RcloneProbe());
+    }
+
+    private static RawNode F(string name, string? format = null, long size = 1000, string? path = null)
+        => new() { Kind = RawNodeKind.File, Name = name, Path = path ?? name, Size = size, Format = format };
+
+    private static RawNode D(string name, string? path = null)
+        => new() { Kind = RawNodeKind.Directory, Name = name, Path = path ?? name };
+
+    [Fact]
+    public async Task Item_folder_shows_only_the_video_file_not_thumbnails_or_history()
+    {
+        var gateway = new PathGateway();
+        gateway.Listings[""] = new List<RawNode>
+        {
+            F("000696or697.mp4", "h.264", 90_000_000),
+            F("000696or697_512kb.mp4", "512Kb MPEG4", 10_000_000),
+            F("__ia_thumb.jpg", "Item Tile"),
+            F("000696or697_archive.torrent", "Archive BitTorrent"),
+            F("000696or697_files.xml", "Metadata"),
+            F("000696or697_meta.xml", "Metadata"),
+            F("000696or697_meta.sqlite", "Metadata"),
+            F("000696or697_reviews.xml", "Metadata"),
+            F("poster.png", "PNG"),
+            F("anim.gif", "Animated GIF"),
+            F("000696or697.mp3", "VBR MP3", 4_000_000),
+            D(".thumbs"),
+            D("000696or697.thumbs"),
+            D("history"),
+        };
+        var service = CreateService(gateway);
+
+        var result = await service.GetChannelItemsAsync(new InternalChannelItemQuery { FolderId = "item/000696or697" }, CancellationToken.None);
+
+        var only = Assert.Single(result.Items);
+        Assert.Equal("000696or697.mp4", only.Name);
+        Assert.Equal(ChannelItemType.Media, only.Type);
+        Assert.DoesNotContain(".thumbs", gateway.Asked);
+        Assert.DoesNotContain("history", gateway.Asked);
+        Assert.DoesNotContain("000696or697.thumbs", gateway.Asked);
+    }
+
+    [Fact]
+    public async Task A_video_two_folders_down_keeps_its_parent_folder_visible()
+    {
+        var gateway = new PathGateway();
+        gateway.Listings[""] = new List<RawNode> { D("extras"), D("junkonly") };
+        gateway.Listings["extras"] = new List<RawNode> { D("clips", "extras/clips"), F("readme.txt", path: "extras/readme.txt") };
+        gateway.Listings["extras/clips"] = new List<RawNode> { F("a.mp4", path: "extras/clips/a.mp4") };
+        gateway.Listings["junkonly"] = new List<RawNode> { D("deep", "junkonly/deep") };
+        gateway.Listings["junkonly/deep"] = new List<RawNode> { F("a.jpg", path: "junkonly/deep/a.jpg") };
+        var service = CreateService(gateway);
+
+        var result = await service.GetChannelItemsAsync(new InternalChannelItemQuery { FolderId = "item/alpha" }, CancellationToken.None);
+
+        Assert.Equal("extras", Assert.Single(result.Items).Name);
+    }
+
+    [Fact]
+    public async Task A_subfolder_is_shown_only_when_it_contains_video()
+    {
+        var gateway = new PathGateway();
+        gateway.Listings[""] = new List<RawNode> { F("main.mp4"), D("extras"), D("stills"), D("misc") };
+        gateway.Listings["extras"] = new List<RawNode> { F("trailer.mkv", path: "extras/trailer.mkv"), F("notes.txt", path: "extras/notes.txt") };
+        gateway.Listings["stills"] = new List<RawNode> { F("a.jpg", path: "stills/a.jpg"), F("b.png", path: "stills/b.png") };
+        gateway.Listings["misc"] = new List<RawNode> { F("x.xml", path: "misc/x.xml") };
+        var service = CreateService(gateway);
+
+        var result = await service.GetChannelItemsAsync(new InternalChannelItemQuery { FolderId = "item/alpha" }, CancellationToken.None);
+
+        Assert.Equal(new[] { "extras", "main.mp4" }, result.Items.Select(i => i.Name).OrderBy(n => n, StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task Inside_a_subfolder_every_video_is_kept_and_nothing_else()
+    {
+        var gateway = new PathGateway();
+        gateway.Listings["extras"] = new List<RawNode>
+        {
+            F("a.mp4", path: "extras/a.mp4"), F("b.mpeg", path: "extras/b.mpeg"), F("c.ogv", path: "extras/c.ogv"),
+            F("cover.jpg", path: "extras/cover.jpg"), F("a.mp3", path: "extras/a.mp3"),
+        };
+        var service = CreateService(gateway);
+
+        var result = await service.GetChannelItemsAsync(new InternalChannelItemQuery { FolderId = "item/alpha/extras" }, CancellationToken.None);
+
+        Assert.Equal(new[] { "a.mp4", "b.mpeg", "c.ogv" }, result.Items.Select(i => i.Name).OrderBy(n => n, StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task An_audio_only_item_still_shows_its_audio_file()
+    {
+        var gateway = new PathGateway();
+        gateway.Listings[""] = new List<RawNode> { F("song.mp3", "VBR MP3", 3_000_000), F("__ia_thumb.jpg"), D(".thumbs"), D("history") };
+        var service = CreateService(gateway);
+
+        var result = await service.GetChannelItemsAsync(new InternalChannelItemQuery { FolderId = "item/alpha" }, CancellationToken.None);
+
+        var only = Assert.Single(result.Items);
+        Assert.Equal("song.mp3", only.Name);
+        Assert.Equal(ChannelMediaType.Audio, only.MediaType);
+    }
+
+    [Theory]
+    [InlineData("clip.mp4", null, true)]
+    [InlineData("clip.m4v", null, true)]
+    [InlineData("clip.mkv", null, true)]
+    [InlineData("clip.ogv", null, true)]
+    [InlineData("clip.avi", null, true)]
+    [InlineData("clip.mpeg", null, true)]
+    [InlineData("clip.mpg", null, true)]
+    [InlineData("clip.webm", null, true)]
+    [InlineData("clip.bin", "MPEG4", true)]
+    [InlineData("__ia_thumb.jpg", "Item Tile", false)]
+    [InlineData("pic.png", "PNG", false)]
+    [InlineData("pic.gif", "Animated GIF", false)]
+    [InlineData("x_files.xml", "Metadata", false)]
+    [InlineData("x_meta.xml", "Metadata", false)]
+    [InlineData("x_reviews.xml", "Metadata", false)]
+    [InlineData("x_meta.sqlite", "Metadata", false)]
+    [InlineData("x_archive.torrent", "Archive BitTorrent", false)]
+    [InlineData("x.srt", "SubRip", false)]
+    [InlineData("x.mp3", "VBR MP3", false)]
+    public void IsVideo_accepts_video_only(string name, string? format, bool expected)
+    {
+        Assert.Equal(expected, ChannelMappingService.IsVideo(new RawNode { Kind = RawNodeKind.File, Name = name, Format = format }));
     }
 }

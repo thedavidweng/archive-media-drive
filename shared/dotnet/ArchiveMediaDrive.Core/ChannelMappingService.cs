@@ -24,17 +24,32 @@ public sealed class ChannelPageResult
 
 public sealed class ChannelMappingService
 {
-    private static readonly HashSet<string> PlayableExtensions = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".mp4", ".mkv", ".avi", ".mov", ".webm", ".ogv", ".mpeg", ".mpg", ".m4v",
+        ".mp4", ".m4v", ".mkv", ".ogv", ".avi", ".mpeg", ".mpg", ".mov", ".webm", ".wmv", ".flv", ".3gp", ".ts", ".m2ts", ".mts", ".vob", ".divx",
+    };
+
+    private static readonly HashSet<string> AudioExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
         ".mp3", ".flac", ".ogg", ".oga", ".wav", ".m4a", ".aac", ".opus", ".weba",
     };
 
-    private static readonly HashSet<string> PlayableFormats = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> VideoFormats = new(StringComparer.OrdinalIgnoreCase)
     {
-        "MPEG4", "Matroska", "h.264", "AVI", "QuickTime", "WebM", "Ogg Video",
-        "MP3", "Flac", "Ogg Audio", "Vorbis", "WAV", "AAC",
+        "MPEG4", "512Kb MPEG4", "Matroska", "h.264", "h.264 HD", "h.264 IA", "AVI", "QuickTime", "WebM", "Ogg Video", "MPEG2", "MPEG1", "Windows Media", "Flash Video", "3GP", "Cinepack", "DivX",
     };
+
+    private static readonly HashSet<string> AudioFormats = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "MP3", "VBR MP3", "128Kbps MP3", "64Kbps MP3", "Flac", "24bit Flac", "Ogg Audio", "Ogg Vorbis", "Vorbis", "WAV", "AAC", "Apple Lossless Audio",
+    };
+
+    private static readonly HashSet<string> JunkFolderNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "history", "thumbs", "__ia_thumb", "__macosx", "_thumbs", "derivatives",
+    };
+
+    private const int MaxFoldersToInspect = 25;
 
     private readonly SourceRefreshService _refresh;
     private readonly ISourceSnapshotStore _store;
@@ -128,67 +143,110 @@ public sealed class ChannelMappingService
         var parts = itemPath.Split(new[] { '/' }, 2);
         var identifier = parts[0];
         var relativePath = parts.Length > 1 ? parts[1] : "";
+        var atRoot = string.IsNullOrEmpty(relativePath);
 
         var nodes = await _gateway.ListAsync(identifier, relativePath, cancellationToken);
-        var items = new List<ChannelItemDto>();
+        var candidateFolders = nodes.Where(n => n.Kind == RawNodeKind.Directory && !IsJunkFolder(n.Name)).ToList();
+        var videos = nodes.Where(n => n.Kind != RawNodeKind.Directory && IsVideo(n)).ToList();
 
-        foreach (var node in nodes)
+        var folders = new List<RawNode>();
+        foreach (var folder in candidateFolders.Take(MaxFoldersToInspect))
         {
-            if (node.Kind == RawNodeKind.Directory)
+            if (await ContainsVideoAsync(identifier, folder.Path, 1, cancellationToken))
+                folders.Add(folder);
+        }
+
+        var playable = videos;
+        if (videos.Count == 0 && folders.Count == 0)
+            playable = nodes.Where(n => n.Kind != RawNodeKind.Directory && IsAudio(n)).ToList();
+
+        playable = ArchiveItemPresentation.SelectPreferredPlayable(playable, atRoot).ToList();
+
+        var items = new List<ChannelItemDto>();
+        foreach (var node in folders)
+        {
+            items.Add(new ChannelItemDto
             {
-                items.Add(new ChannelItemDto
-                {
-                    Name = node.Name,
-                    Id = $"item/{identifier}/{node.Path}",
-                    Kind = ChannelItemKind.Folder,
-                });
-            }
-            else if (IsPlayable(node))
+                Name = node.Name,
+                Id = $"item/{identifier}/{node.Path}",
+                Kind = ChannelItemKind.Folder,
+            });
+        }
+
+        foreach (var node in playable)
+        {
+            var url = await _gateway.GetPublicLinkAsync(identifier, node.Path, cancellationToken);
+            items.Add(new ChannelItemDto
             {
-                var url = await _gateway.GetPublicLinkAsync(identifier, node.Path, cancellationToken);
-                items.Add(new ChannelItemDto
-                {
-                    Name = node.Name,
-                    Id = ComputeStableId(identifier, node.Path),
-                    Kind = ChannelItemKind.Media,
-                    MediaType = GetMediaType(node.Name),
-                    MediaUrl = url.ToString(),
-                    Size = node.Size,
-                    Format = node.Format,
-                });
-            }
-            else
-            {
-                items.Add(new ChannelItemDto
-                {
-                    Name = node.Name,
-                    Id = ComputeStableId(identifier, node.Path),
-                    Kind = ChannelItemKind.NonPlayable,
-                    Size = node.Size,
-                    Format = node.Format,
-                });
-            }
+                Name = node.Name,
+                Id = ComputeStableId(identifier, node.Path),
+                Kind = ChannelItemKind.Media,
+                MediaType = GetMediaType(node.Name),
+                MediaUrl = url.ToString(),
+                Size = node.Size,
+                Format = node.Format,
+            });
         }
 
         return new ChannelPageResult { Items = items };
     }
 
-    private static bool IsPlayable(RawNode node)
+    private async Task<bool> ContainsVideoAsync(string identifier, string folderPath, int depth, CancellationToken cancellationToken)
     {
-        if (!string.IsNullOrEmpty(node.Format) && PlayableFormats.Contains(node.Format!))
+        try
+        {
+            var inside = await _gateway.ListAsync(identifier, folderPath, cancellationToken);
+            if (inside.Any(n => n.Kind != RawNodeKind.Directory && IsVideo(n)))
+                return true;
+
+            if (depth <= 0)
+                return false;
+            foreach (var sub in inside.Where(n => n.Kind == RawNodeKind.Directory && !IsJunkFolder(n.Name)).Take(10))
+            {
+                if (await ContainsVideoAsync(identifier, sub.Path, depth - 1, cancellationToken))
+                    return true;
+            }
+
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
             return true;
-        var ext = Path.GetExtension(node.Name);
-        return PlayableExtensions.Contains(ext ?? "");
+        }
+    }
+
+    public static bool IsJunkFolder(string name)
+        => name.StartsWith(".", StringComparison.Ordinal)
+            || name.EndsWith(".thumbs", StringComparison.OrdinalIgnoreCase)
+            || JunkFolderNames.Contains(name.Trim());
+
+    public static bool IsVideo(RawNode node)
+    {
+        var ext = Path.GetExtension(node.Name) ?? "";
+        if (VideoExtensions.Contains(ext))
+            return true;
+        if (AudioExtensions.Contains(ext))
+            return false;
+        return !string.IsNullOrEmpty(node.Format) && VideoFormats.Contains(node.Format!);
+    }
+
+    public static bool IsAudio(RawNode node)
+    {
+        var ext = Path.GetExtension(node.Name) ?? "";
+        if (AudioExtensions.Contains(ext))
+            return true;
+        if (VideoExtensions.Contains(ext))
+            return false;
+        return !string.IsNullOrEmpty(node.Format) && AudioFormats.Contains(node.Format!);
     }
 
     private static string GetMediaType(string filename)
     {
-        var ext = Path.GetExtension(filename).ToLowerInvariant();
-        return ext switch
-        {
-            ".mp3" or ".flac" or ".ogg" or ".oga" or ".wav" or ".m4a" or ".aac" or ".opus" or ".weba" => "Audio",
-            _ => "Video",
-        };
+        return AudioExtensions.Contains(Path.GetExtension(filename) ?? "") ? "Audio" : "Video";
     }
 
     private static string ComputeStableId(string identifier, string relativePath)
