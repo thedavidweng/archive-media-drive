@@ -2,7 +2,7 @@ namespace ArchiveMediaDrive.Core;
 
 public interface IIaSourceResolver
 {
-    Task<IReadOnlyList<string>> ResolveAsync(SourceDefinition source, CancellationToken cancellationToken);
+    Task<IReadOnlyList<ResolvedItem>> ResolveAsync(SourceDefinition source, CancellationToken cancellationToken);
 }
 
 public interface IRcloneGateway

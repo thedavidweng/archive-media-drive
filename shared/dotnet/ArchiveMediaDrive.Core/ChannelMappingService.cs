@@ -81,6 +81,9 @@ public sealed class ChannelMappingService
         if (folderId.StartsWith("source/", StringComparison.Ordinal))
             return await ListItemsInSourceAsync(folderId.Substring("source/".Length), sources, cancellationToken);
 
+        if (folderId.StartsWith("group/", StringComparison.Ordinal))
+            return await ListGroupAsync(folderId.Substring("group/".Length), sources, cancellationToken);
+
         if (folderId.StartsWith("item/", StringComparison.Ordinal))
             return await ListFilesInItemAsync(folderId.Substring("item/".Length), cancellationToken);
 
@@ -108,18 +111,47 @@ public sealed class ChannelMappingService
         if (source is null)
             return new ChannelPageResult();
 
-        var (identifiers, warning) = await GetIdentifiersAsync(source, cancellationToken);
-        var items = identifiers
-            .Select(id => new ChannelItemDto
+        var (catalog, warning) = await GetCatalogAsync(source, cancellationToken);
+
+        if (CatalogGrouping.ShouldGroup(catalog.Count))
+        {
+            var folders = CatalogGrouping.BuildGroups(catalog)
+                .Select(g => new ChannelItemDto
+                {
+                    Name = $"{g.Name} ({g.Count})",
+                    Id = $"group/{source.Id}/{g.Key}",
+                    Kind = ChannelItemKind.Folder,
+                })
+                .ToList();
+            return new ChannelPageResult { Items = folders, Warning = warning };
+        }
+
+        return new ChannelPageResult { Items = ToItemFolders(catalog), Warning = warning };
+    }
+
+    private async Task<ChannelPageResult> ListGroupAsync(string groupPath, IReadOnlyList<SourceDefinition> sources, CancellationToken cancellationToken)
+    {
+        var parts = groupPath.Split(new[] { '/' }, 2);
+        if (parts.Length < 2)
+            return new ChannelPageResult();
+
+        var source = sources.FirstOrDefault(s => s.Id == parts[0]);
+        if (source is null)
+            return new ChannelPageResult();
+
+        var (catalog, warning) = await GetCatalogAsync(source, cancellationToken);
+        return new ChannelPageResult { Items = ToItemFolders(CatalogGrouping.SelectGroup(catalog, parts[1])), Warning = warning };
+    }
+
+    private static List<ChannelItemDto> ToItemFolders(IReadOnlyList<ResolvedItem> catalog)
+        => catalog
+            .Select(entry => new ChannelItemDto
             {
-                Name = id,
-                Id = $"item/{id}",
+                Name = entry.DisplayName,
+                Id = $"item/{entry.Identifier}",
                 Kind = ChannelItemKind.Folder,
             })
             .ToList();
-
-        return new ChannelPageResult { Items = items, Warning = warning };
-    }
 
     private static TimeSpan MaxAge(SourceDefinition source)
         => TimeSpan.FromMinutes(source.RefreshMinutes > 0 ? source.RefreshMinutes : 360);
@@ -129,29 +161,36 @@ public sealed class ChannelMappingService
             ? now - snapshot.LastAttempt >= FailedRefreshRetryDelay
             : now + lookAhead - snapshot.RefreshedAt >= MaxAge(source);
 
-    private async Task<(IReadOnlyList<string> Identifiers, string? Warning)> GetIdentifiersAsync(SourceDefinition source, CancellationToken cancellationToken)
+    private async Task<(IReadOnlyList<ResolvedItem> Items, string? Warning)> GetCatalogAsync(SourceDefinition source, CancellationToken cancellationToken)
     {
         if (source.Kind == SourceKind.Item)
-            return (new[] { SourceNormalizer.NormalizeValue(SourceKind.Item, source.Value) }, null);
+        {
+            var identifier = SourceNormalizer.NormalizeValue(SourceKind.Item, source.Value);
+            return (new[] { new ResolvedItem { Identifier = identifier, Title = source.Name } }, null);
+        }
 
         var snapshot = await _store.GetAsync(source.Id, cancellationToken);
         var now = DateTimeOffset.UtcNow;
+        var missingCatalog = snapshot is not null && snapshot.Items is null && snapshot.Identifiers.Count > 0;
 
-        if (snapshot is { Identifiers.Count: > 0 } good)
+        if (snapshot is { } good && !missingCatalog && good.Catalog.Count > 0)
         {
             if (NeedsRefresh(good, source, now))
                 StartBackgroundRefresh(source);
-            return (good.Identifiers, good.LastError);
+            return (good.Catalog, good.LastError);
         }
 
-        if (snapshot is { LastError: not null } failed && now - failed.LastAttempt < FailedRefreshRetryDelay)
-            return (failed.Identifiers, failed.LastError);
+        if (snapshot is { } empty && !missingCatalog && empty.LastError is not null
+            && now - empty.LastAttempt < FailedRefreshRetryDelay)
+        {
+            return (empty.Catalog, empty.LastError);
+        }
 
-        if (snapshot is { LastError: null } fresh && now - fresh.RefreshedAt < MaxAge(source))
-            return (fresh.Identifiers, null);
+        if (snapshot is { } fresh && !missingCatalog && fresh.LastError is null && now - fresh.RefreshedAt < MaxAge(source))
+            return (fresh.Catalog, null);
 
         var refreshed = await RefreshSourceAsync(source, onlyIfStale: false, cancellationToken);
-        return (refreshed.Identifiers, refreshed.LastError);
+        return (refreshed.Catalog, refreshed.LastError);
     }
 
     public async Task<SourceSnapshot> RefreshSourceAsync(SourceDefinition source, bool onlyIfStale, CancellationToken cancellationToken, TimeSpan lookAhead = default)
@@ -164,9 +203,10 @@ public sealed class ChannelMappingService
             var now = DateTimeOffset.UtcNow;
             if (current is not null)
             {
+                var missingCatalog = current.Items is null && current.Identifiers.Count > 0;
                 var skip = onlyIfStale
-                    ? !NeedsRefresh(current, source, now, lookAhead)
-                    : current.LastError is null && current.Identifiers.Count > 0 && now - current.RefreshedAt < TimeSpan.FromSeconds(30);
+                    ? !missingCatalog && !NeedsRefresh(current, source, now, lookAhead)
+                    : !missingCatalog && current.LastError is null && current.Catalog.Count > 0 && now - current.RefreshedAt < TimeSpan.FromSeconds(30);
                 if (skip)
                     return current;
             }
@@ -174,7 +214,7 @@ public sealed class ChannelMappingService
             var refreshed = await _refresh.RefreshAsync(source, cancellationToken);
             RefreshCompleted?.Invoke(refreshed.LastError is null
                 ? $"{source.Id}: refreshed, {refreshed.Count} items"
-                : $"{source.Id}: refresh failed ({refreshed.LastError}); keeping {refreshed.Identifiers.Count} items");
+                : $"{source.Id}: refresh failed ({refreshed.LastError}); keeping {refreshed.Catalog.Count} items");
             return refreshed;
         }
         finally

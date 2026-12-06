@@ -36,8 +36,8 @@ public sealed class RcloneEnvironmentTests
     {
         private readonly Func<SourceDefinition, IReadOnlyList<string>> _resolve;
         public FakeResolver(Func<SourceDefinition, IReadOnlyList<string>> resolve) => _resolve = resolve;
-        public Task<IReadOnlyList<string>> ResolveAsync(SourceDefinition source, CancellationToken cancellationToken)
-            => Task.FromResult(_resolve(source));
+        public Task<IReadOnlyList<ResolvedItem>> ResolveAsync(SourceDefinition source, CancellationToken cancellationToken)
+            => Task.FromResult<IReadOnlyList<ResolvedItem>>(ArchiveItemPresentation.FromIdentifiers(_resolve(source).ToArray()));
     }
 
     private static string CreateFakeRclone()

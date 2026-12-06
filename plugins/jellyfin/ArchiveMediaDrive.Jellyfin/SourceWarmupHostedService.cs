@@ -113,7 +113,7 @@ public sealed class SourceWarmupHostedService : IHostedService, IDisposable
             {
                 var snapshot = await _mapping.RefreshSourceAsync(source, onlyIfStale: true, cancellationToken, lookAhead).ConfigureAwait(false);
                 _logger.LogInformation("ArchiveMediaDrive {Reason} warm-up: {SourceId} has {Count} items (last refreshed {RefreshedAt})",
-                    reason, source.Id, snapshot.Identifiers.Count, snapshot.RefreshedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm"));
+                    reason, source.Id, snapshot.Catalog.Count, snapshot.RefreshedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm"));
             }
             catch (OperationCanceledException)
             {

@@ -11,7 +11,14 @@ public sealed record SourceSnapshot(
     DateTimeOffset RefreshedAt,
     DateTimeOffset LastAttempt,
     int Count,
-    string? LastError);
+    string? LastError,
+    IReadOnlyList<ResolvedItem>? Items = null)
+{
+    public IReadOnlyList<ResolvedItem> Catalog =>
+        Items is { Count: > 0 }
+            ? Items
+            : Identifiers.Select(id => new ResolvedItem { Identifier = id }).ToArray();
+}
 
 public interface ISourceSnapshotStore
 {
@@ -40,16 +47,17 @@ public sealed class SourceRefreshService
 
         try
         {
-            var identifiers = await _resolver.ResolveAsync(source, cancellationToken);
-            var limited = SortAndLimit(identifiers);
+            var resolved = await _resolver.ResolveAsync(source, cancellationToken);
+            var limited = SortAndLimit(resolved);
             var snapshot = new SourceSnapshot(
                 source.Id,
                 query,
-                limited,
+                limited.Select(i => i.Identifier).ToList(),
                 now,
                 now,
                 limited.Count,
-                LastError: null);
+                LastError: null,
+                Items: limited);
 
             await _store.SaveAsync(snapshot, cancellationToken);
             return snapshot;
@@ -61,6 +69,7 @@ public sealed class SourceRefreshService
         catch (Exception ex)
         {
             var preserved = previous is { } prior ? prior.Identifiers : Array.Empty<string>();
+            var preservedItems = previous?.Items;
             var snapshot = new SourceSnapshot(
                 source.Id,
                 query,
@@ -68,16 +77,22 @@ public sealed class SourceRefreshService
                 previous?.RefreshedAt ?? DateTimeOffset.MinValue,
                 now,
                 preserved.Count,
-                LastError: ex.Message);
+                LastError: ex.Message,
+                Items: preservedItems);
 
             await _store.SaveAsync(snapshot, cancellationToken);
             return snapshot;
         }
     }
 
-    private static IReadOnlyList<string> SortAndLimit(IReadOnlyList<string> identifiers)
+    private static IReadOnlyList<ResolvedItem> SortAndLimit(IReadOnlyList<ResolvedItem> items)
     {
-        var sorted = identifiers.Distinct(StringComparer.Ordinal).OrderBy(id => id, StringComparer.Ordinal).ToList();
+        var sorted = items
+            .Where(i => !string.IsNullOrWhiteSpace(i.Identifier))
+            .GroupBy(i => i.Identifier, StringComparer.Ordinal)
+            .Select(g => g.First())
+            .OrderBy(i => i.Identifier, StringComparer.Ordinal)
+            .ToList();
         if (sorted.Count > MaxIdentifiers)
             sorted.RemoveRange(MaxIdentifiers, sorted.Count - MaxIdentifiers);
         return sorted;

@@ -97,6 +97,8 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
 
         serviceCollection.AddTransient<ArchiveMediaDriveController>();
 
+        serviceCollection.AddHostedService<ChannelStructureReconcileHostedService>();
+
         serviceCollection.AddHostedService<ManagedLibraryHostedService>();
 
         serviceCollection.AddSingleton<SourceWarmupHostedService>(sp => new SourceWarmupHostedService(

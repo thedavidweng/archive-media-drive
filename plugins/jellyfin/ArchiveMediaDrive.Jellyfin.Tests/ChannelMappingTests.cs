@@ -13,8 +13,12 @@ public sealed class ChannelMappingTests
 {
     private sealed class FakeResolver : IIaSourceResolver
     {
-        public Task<IReadOnlyList<string>> ResolveAsync(SourceDefinition source, CancellationToken cancellationToken)
-            => Task.FromResult<IReadOnlyList<string>>(new[] { "alpha", "beta" });
+        public Task<IReadOnlyList<ResolvedItem>> ResolveAsync(SourceDefinition source, CancellationToken cancellationToken)
+            => Task.FromResult<IReadOnlyList<ResolvedItem>>(new[]
+            {
+                new ResolvedItem { Identifier = "alpha", Title = "Alpha Picture", Year = 1940 },
+                new ResolvedItem { Identifier = "beta" },
+            });
     }
 
     private sealed class FakeGateway : IRcloneGateway
@@ -90,7 +94,7 @@ public sealed class ChannelMappingTests
     }
 
     [Fact]
-    public async Task Source_folder_lists_resolved_item_identifiers_as_folders()
+    public async Task Source_folder_lists_each_title_as_a_folder_with_its_real_name()
     {
         var service = CreateService();
 
@@ -98,7 +102,32 @@ public sealed class ChannelMappingTests
 
         Assert.Equal(2, result.Items.Count);
         Assert.All(result.Items, item => Assert.Equal(ChannelItemType.Folder, item.Type));
-        Assert.Contains(result.Items, i => i.Name == "alpha");
+        var alpha = Assert.Single(result.Items, i => i.Id == "item/alpha");
+        Assert.Equal("Alpha Picture", alpha.Name);
+        var beta = Assert.Single(result.Items, i => i.Id == "item/beta");
+        Assert.Equal("beta", beta.Name);
+    }
+
+    [Fact]
+    public async Task Identifier_only_snapshot_is_refreshed_so_titles_are_filled_in()
+    {
+        var resolver = new FlakyResolver { Fail = false };
+        var store = new FakeStore();
+        await store.SaveAsync(new SourceSnapshot(
+            "prelinger",
+            "collection:prelinger",
+            new[] { "old-id" },
+            DateTimeOffset.UtcNow,
+            DateTimeOffset.UtcNow,
+            1,
+            null,
+            Items: null), CancellationToken.None);
+        var mapping = new ChannelMappingService(new SourceRefreshService(resolver, store), store, new FakeGateway());
+
+        var page = await mapping.GetItemsAsync("source/prelinger", Sources, CancellationToken.None);
+
+        Assert.Equal(1, resolver.Calls);
+        Assert.Equal(new[] { "item/alpha", "item/beta" }, page.Items.Select(i => i.Id));
     }
 
     [Fact]
@@ -380,11 +409,11 @@ public sealed class ChannelMappingTests
         public int Calls;
         public bool Fail = true;
 
-        public Task<IReadOnlyList<string>> ResolveAsync(SourceDefinition source, CancellationToken cancellationToken)
+        public Task<IReadOnlyList<ResolvedItem>> ResolveAsync(SourceDefinition source, CancellationToken cancellationToken)
         {
             Calls++;
             if (Fail) throw new SourceContractException("Internet Archive search failed: 507 InsufficientStorage");
-            return Task.FromResult<IReadOnlyList<string>>(new[] { "alpha", "beta" });
+            return Task.FromResult<IReadOnlyList<ResolvedItem>>(ArchiveItemPresentation.FromIdentifiers("alpha", "beta"));
         }
     }
 

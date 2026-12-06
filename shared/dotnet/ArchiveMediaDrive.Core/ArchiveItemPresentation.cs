@@ -1,7 +1,23 @@
+using System.Text.RegularExpressions;
+
 namespace ArchiveMediaDrive.Core;
 
 public static class ArchiveItemPresentation
 {
+    public static int? ParseYearValue(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+        var match = Regex.Match(value!.Trim(), @"(?<![0-9])((?:18|19|20)\d{2})(?![0-9])");
+        if (!match.Success)
+            return null;
+        var year = int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+        return year is >= 1800 and <= 2100 ? year : null;
+    }
+
+    public static IReadOnlyList<ResolvedItem> FromIdentifiers(params string[] identifiers)
+        => identifiers.Select(id => new ResolvedItem { Identifier = id }).ToArray();
+
     public static IReadOnlyList<RawNode> SelectPreferredPlayable(IReadOnlyList<RawNode> playable, bool atItemRoot)
     {
         if (!atItemRoot || playable.Count <= 1)

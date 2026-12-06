@@ -26,16 +26,18 @@ public sealed class IaSourceResolverTests
     private static HttpResponseMessage Json(object body, HttpStatusCode code = HttpStatusCode.OK)
         => new(code) { Content = JsonContent.Create(body) };
 
-    private static object SearchResponse(IEnumerable<string> identifiers, int numFound, int start) => new
+    private static object SearchResponse(IEnumerable<string> identifiers, int numFound, int start, string? cursor = null)
     {
-        responseHeader = new { status = 0 },
-        response = new
+        var items = identifiers.Select(id => new { identifier = id }).ToArray();
+        var body = new Dictionary<string, object?>
         {
-            numFound,
-            start,
-            docs = identifiers.Select(id => new { identifier = id }).ToArray(),
-        },
-    };
+            ["items"] = items,
+            ["count"] = items.Length,
+            ["total"] = numFound,
+        };
+        if (cursor is not null) body["cursor"] = cursor;
+        return body;
+    }
 
     [Fact]
     public async Task Item_source_returns_single_normalized_identifier_without_network()
@@ -47,7 +49,7 @@ public sealed class IaSourceResolverTests
             new SourceDefinition { Id = "s", Name = "S", Kind = SourceKind.Item, Value = "https://archive.org/details/TripDown1905" },
             CancellationToken.None);
 
-        Assert.Equal(new[] { "TripDown1905" }, result);
+        Assert.Equal(new[] { "TripDown1905" }, result.Select(i => i.Identifier));
         Assert.Empty(handler.Calls);
     }
 
@@ -65,7 +67,7 @@ public sealed class IaSourceResolverTests
                 _ => Array.Empty<string>(),
             };
             var start = (page - 1) * 2;
-            return Json(SearchResponse(ids, numFound: 3, start));
+            return Json(SearchResponse(ids, numFound: 3, start, cursor: page == 1 ? "c1" : null));
         });
         var resolver = new IaSourceResolver(new HttpClient(handler));
 
@@ -73,7 +75,7 @@ public sealed class IaSourceResolverTests
             new SourceDefinition { Id = "s", Name = "S", Kind = SourceKind.Collection, Value = "prelinger" },
             CancellationToken.None);
 
-        Assert.Equal(new[] { "alpha", "beta", "gamma" }, result);
+        Assert.Equal(new[] { "alpha", "beta", "gamma" }, result.Select(i => i.Identifier));
         Assert.True(handler.Calls.Count >= 2);
     }
 
@@ -122,7 +124,7 @@ public sealed class IaSourceResolverTests
         {
             page++;
             if (page >= 2) throw new OperationCanceledException();
-            return Json(SearchResponse(new[] { "alpha" }, numFound: 100, start: 0));
+            return Json(SearchResponse(new[] { "alpha" }, numFound: 100, start: 0, cursor: "more"));
         });
         var resolver = new IaSourceResolver(new HttpClient(handler));
 
@@ -152,7 +154,7 @@ public sealed class IaSourceResolverTests
             new SourceDefinition { Id = "s", Name = "S", Kind = SourceKind.Search, Value = "x" },
             CancellationToken.None);
 
-        Assert.Equal(new[] { "alpha" }, result);
+        Assert.Equal(new[] { "alpha" }, result.Select(i => i.Identifier));
         Assert.True(attempts >= 2);
     }
 
@@ -184,15 +186,23 @@ public sealed class IaSourceResolverTests
     }
 
     [Fact]
-    public async Task ResolveAsync_returns_ten_thousand_items()
+    public async Task ResolveAsync_returns_more_than_ten_thousand_items_with_cursor_paging()
     {
-        var page = 0;
-        var handler = new FakeHandler(_ =>
+        const int total = 10580;
+        var requests = new List<Uri>();
+        var handler = new FakeHandler(req =>
         {
-            page++;
-            var start = (page - 1) * 1000;
-            var ids = Enumerable.Range(start, 1000).Select(i => $"id{i}").ToArray();
-            return Json(SearchResponse(ids, numFound: 10000, start));
+            var uri = req.RequestUri!;
+            requests.Add(uri);
+            if (uri.AbsolutePath.Contains("advancedsearch"))
+                return Json(new { error = "[DEEP_PAGING]" }, HttpStatusCode.InsufficientStorage);
+
+            var query = System.Web.HttpUtility.ParseQueryString(uri.Query);
+            var start = query["cursor"] is { } c ? int.Parse(c) : 0;
+            var take = Math.Min(5000, total - start);
+            var ids = Enumerable.Range(start, take).Select(i => $"id{i}").ToArray();
+            var next = start + take < total ? (start + take).ToString() : null;
+            return Json(SearchResponse(ids, numFound: total - start, start, next));
         });
         var resolver = new IaSourceResolver(new HttpClient(handler)) { RetryDelay = TimeSpan.FromMilliseconds(1) };
 
@@ -200,9 +210,24 @@ public sealed class IaSourceResolverTests
             new SourceDefinition { Id = "s", Name = "S", Kind = SourceKind.Collection, Value = "prelinger" },
             CancellationToken.None);
 
-        Assert.Equal(10000, result.Count);
-        Assert.Equal("id0", result[0]);
-        Assert.Equal("id9999", result[9999]);
+        Assert.Equal(total, result.Count);
+        Assert.Equal("id0", result[0].Identifier);
+        Assert.Equal($"id{total - 1}", result[total - 1].Identifier);
+        Assert.All(requests, r => Assert.Contains("/services/search/v1/scrape", r.AbsolutePath));
+        Assert.Contains("cursor=5000", requests[1].Query);
+    }
+
+    [Fact]
+    public async Task ResolveAsync_surfaces_archive_error_body_instead_of_returning_empty()
+    {
+        var handler = new FakeHandler(_ => Json(new { error = "bad query" }));
+        var resolver = new IaSourceResolver(new HttpClient(handler)) { RetryDelay = TimeSpan.FromMilliseconds(1) };
+
+        var ex = await Assert.ThrowsAsync<SourceContractException>(() => resolver.ResolveAsync(
+            new SourceDefinition { Id = "s", Name = "S", Kind = SourceKind.Search, Value = "x" },
+            CancellationToken.None));
+
+        Assert.Contains("bad query", ex.Message);
     }
 
     [Fact]
@@ -234,9 +259,55 @@ public sealed class IaSourceResolverTests
             new SourceDefinition { Id = "s4", Name = "S", Kind = SourceKind.Search, Value = "mediatype:audio" },
             CancellationToken.None);
 
-        Assert.Equal(new[] { "TripDown1905" }, item);
-        Assert.Equal(new[] { "alpha" }, collection);
-        Assert.Equal(new[] { "beta" }, favorites);
-        Assert.Equal(new[] { "gamma" }, search);
+        Assert.Equal(new[] { "TripDown1905" }, item.Select(i => i.Identifier));
+        Assert.Equal(new[] { "alpha" }, collection.Select(i => i.Identifier));
+        Assert.Equal(new[] { "beta" }, favorites.Select(i => i.Identifier));
+        Assert.Equal(new[] { "gamma" }, search.Select(i => i.Identifier));
+    }
+
+    [Fact]
+    public async Task Collection_scrape_request_asks_for_title_and_year_fields()
+    {
+        var captured = string.Empty;
+        var handler = new FakeHandler(req =>
+        {
+            captured = req.RequestUri!.Query;
+            return Json(new
+            {
+                items = new[]
+                {
+                    new { identifier = "YourTown1940", title = "Your Town", year = 1940 },
+                },
+                count = 1,
+                total = 1,
+            });
+        });
+        var resolver = new IaSourceResolver(new HttpClient(handler)) { RetryDelay = TimeSpan.FromMilliseconds(1) };
+
+        var result = await resolver.ResolveAsync(
+            new SourceDefinition { Id = "s", Name = "S", Kind = SourceKind.Collection, Value = "prelinger" },
+            CancellationToken.None);
+
+        Assert.Contains("fields=", captured);
+        Assert.Contains("title", captured);
+        Assert.Contains("year", captured);
+        var item = Assert.Single(result);
+        Assert.Equal("YourTown1940", item.Identifier);
+        Assert.Equal("Your Town", item.Title);
+        Assert.Equal(1940, item.Year);
+    }
+
+    [Fact]
+    public void ReadItem_parses_year_from_identifier_when_the_metadata_has_none()
+    {
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(new
+        {
+            identifier = "YourThri1948",
+            title = "Your Thrift Ways",
+        }));
+        var item = IaSourceResolver.ReadItem(doc.RootElement);
+        Assert.NotNull(item);
+        Assert.Equal("Your Thrift Ways", item!.Title);
+        Assert.Equal(1948, item.Year);
     }
 }

@@ -10,8 +10,8 @@ public sealed class SourceRefreshServiceTests
         public Func<SourceDefinition, CancellationToken, Task<IReadOnlyList<string>>> Behavior { get; set; } = (_, _) =>
             throw new SourceContractException("not configured");
 
-        public Task<IReadOnlyList<string>> ResolveAsync(SourceDefinition source, CancellationToken cancellationToken)
-            => Behavior(source, cancellationToken);
+        public async Task<IReadOnlyList<ResolvedItem>> ResolveAsync(SourceDefinition source, CancellationToken cancellationToken)
+            => ArchiveItemPresentation.FromIdentifiers((await Behavior(source, cancellationToken)).ToArray());
     }
 
     private sealed class FakeSnapshotStore : ISourceSnapshotStore

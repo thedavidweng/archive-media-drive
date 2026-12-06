@@ -13,4 +13,7 @@
     <EmbeddedResource Include="..\..\..\runtime\rclone\manifest.json" LogicalName="ArchiveMediaDrive.Core.runtime.rclone.manifest.json" />
     <EmbeddedResource Include="..\..\..\LICENSE" LogicalName="ArchiveMediaDrive.Core.LICENSE" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="ArchiveMediaDrive.Core.Tests" />
+  </ItemGroup>
 </Project>

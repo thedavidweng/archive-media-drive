@@ -71,6 +71,8 @@ public sealed class PluginServiceRegistrationTests : IDisposable
             d.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService)
             && d.ImplementationFactory is not null);
         Assert.Contains(services, d => d.ServiceType == typeof(SourceWarmupHostedService));
+        Assert.Contains(services, d => d.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService)
+            && d.ImplementationType == typeof(ChannelStructureReconcileHostedService));
     }
 
     [Fact]

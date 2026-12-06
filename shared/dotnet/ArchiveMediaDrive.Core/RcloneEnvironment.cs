@@ -106,7 +106,9 @@ public sealed class RcloneEnvironment
             IReadOnlyList<string> identifiers;
             try
             {
-                identifiers = await resolver.ResolveAsync(source, cancellationToken);
+                identifiers = (await resolver.ResolveAsync(source, cancellationToken))
+                    .Select(i => i.Identifier)
+                    .ToList();
             }
             catch (OperationCanceledException)
             {
