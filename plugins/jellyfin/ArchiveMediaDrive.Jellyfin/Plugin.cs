@@ -16,6 +16,8 @@ public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     public override string Name => "ArchiveMediaDrive";
     public override string Description => "Use Internet Archive as a Jellyfin media source.";
 
+    internal static void ResetInstanceForTests() => Instance = null;
+
     public IEnumerable<PluginPageInfo> GetPages()
     {
         yield return new PluginPageInfo

@@ -1,6 +1,8 @@
 using System.Text.Json;
 using ArchiveMediaDrive.Core;
+using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Channels;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -12,15 +14,14 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
 {
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
-        var plugin = Plugin.Instance
-            ?? throw new InvalidOperationException("ArchiveMediaDrive plugin instance is not initialized");
-        var dataDir = Path.Combine(plugin.ApplicationPaths.ProgramDataPath, "plugins", "ArchiveMediaDrive");
-        Directory.CreateDirectory(dataDir);
+        ArgumentNullException.ThrowIfNull(serviceCollection);
+        ArgumentNullException.ThrowIfNull(applicationHost);
 
         serviceCollection.AddSingleton<HttpClient>();
 
         serviceCollection.AddSingleton<IRcloneRuntimeManager>(sp =>
         {
+            var dataDir = GetDataDirectory(sp);
             var http = sp.GetRequiredService<HttpClient>();
             var manifest = RcloneManifestLoader.LoadFromPluginData(dataDir);
             var downloader = new HttpAssetDownloader(http, manifest.ReleaseBaseUrl);
@@ -31,13 +32,13 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<RcloneEnvironment>(sp =>
         {
             var runtime = sp.GetRequiredService<IRcloneRuntimeManager>();
-            var configDir = Path.Combine(dataDir, "rclone");
+            var configDir = Path.Combine(GetDataDirectory(sp), "rclone");
             return new RcloneEnvironment(runtime, configDir);
         });
 
         serviceCollection.AddSingleton<IIaSourceResolver, IaSourceResolver>();
-        serviceCollection.AddSingleton<ISourceSnapshotStore>(_ =>
-            new FileSystemSourceSnapshotStore(Path.Combine(dataDir, "sources")));
+        serviceCollection.AddSingleton<ISourceSnapshotStore>(sp =>
+            new FileSystemSourceSnapshotStore(Path.Combine(GetDataDirectory(sp), "sources")));
         serviceCollection.AddSingleton<SourceRefreshService>();
 
         serviceCollection.AddSingleton<IRcloneGateway>(sp =>
@@ -65,6 +66,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         });
 
         serviceCollection.AddSingleton<ArchiveMediaDriveChannel>();
+        serviceCollection.AddSingleton<IChannel>(sp => sp.GetRequiredService<ArchiveMediaDriveChannel>());
 
         serviceCollection.AddSingleton<ManagedLibraryService>(sp =>
         {
@@ -73,7 +75,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
             var sources = sp.GetRequiredService<IReadOnlyList<SourceDefinition>>();
             var plugin = Plugin.Instance;
             var config = plugin?.Configuration ?? new PluginConfiguration();
-            var mountPoint = Path.Combine(dataDir, "mount");
+            var mountPoint = Path.Combine(GetDataDirectory(sp), "mount");
             return new ManagedLibraryService(
                 new ProcessMountProcessFactory(),
                 env,
@@ -90,12 +92,30 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
             var store = sp.GetRequiredService<ISourceSnapshotStore>();
             var resolver = sp.GetRequiredService<IIaSourceResolver>();
             var mount = sp.GetRequiredService<ManagedLibraryService>();
-            return new ConfigurationCoordinator(env, refresh, store, resolver, dataDir, mount);
+            return new ConfigurationCoordinator(env, refresh, store, resolver, GetDataDirectory(sp), mount);
         });
 
         serviceCollection.AddTransient<ArchiveMediaDriveController>();
 
         serviceCollection.AddHostedService<ManagedLibraryHostedService>();
+    }
+
+    internal const string DataFolderName = "ArchiveMediaDrive";
+
+    internal static string GetDataDirectory(IServiceProvider serviceProvider)
+    {
+        var paths = serviceProvider.GetService<IServerApplicationPaths>()
+            ?? serviceProvider.GetService<IApplicationPaths>()
+            ?? Plugin.Instance?.ApplicationPaths;
+        if (paths is null || string.IsNullOrWhiteSpace(paths.PluginConfigurationsPath))
+            throw new InvalidOperationException("Jellyfin application paths are not available");
+
+        var dataDir = Path.Combine(paths.PluginConfigurationsPath, DataFolderName);
+        if (string.Equals(Path.GetDirectoryName(dataDir), paths.PluginsPath, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("ArchiveMediaDrive data directory must not be a top-level plugins folder");
+
+        Directory.CreateDirectory(dataDir);
+        return dataDir;
     }
 
     private static IReadOnlyList<SourceDefinition> LoadSources(string sourcesJson)

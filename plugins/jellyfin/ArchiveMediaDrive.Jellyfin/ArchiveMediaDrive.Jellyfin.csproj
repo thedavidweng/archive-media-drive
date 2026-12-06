@@ -6,6 +6,9 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="ArchiveMediaDrive.Jellyfin.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Jellyfin.Controller">
       <ExcludeAssets>runtime</ExcludeAssets>
     </PackageReference>

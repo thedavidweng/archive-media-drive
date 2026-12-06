@@ -207,12 +207,11 @@ public sealed class ArchiveMediaDriveController : ControllerBase
     {
         get
         {
-            var plugin = Plugin.Instance;
-            var programData = plugin?.ApplicationPaths.ProgramDataPath;
-            if (string.IsNullOrWhiteSpace(programData))
+            var paths = Plugin.Instance?.ApplicationPaths;
+            if (paths is null || string.IsNullOrWhiteSpace(paths.PluginConfigurationsPath))
                 return Path.GetTempPath();
 
-            return Path.Combine(programData, "plugins", "ArchiveMediaDrive");
+            return Path.Combine(paths.PluginConfigurationsPath, PluginServiceRegistrator.DataFolderName);
         }
     }
 }
