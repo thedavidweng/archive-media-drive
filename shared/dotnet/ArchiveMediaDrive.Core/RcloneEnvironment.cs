@@ -174,22 +174,11 @@ public sealed class RcloneEnvironment
 
         if (!await ValidateConfigAsync(rcloneBinary, candidate, cancellationToken))
         {
-            TryDelete(candidate);
+            AtomicFile.TryDelete(candidate);
             return false;
         }
 
-        await Task.Run(() =>
-        {
-            if (File.Exists(ConfigPath))
-            {
-                TryDelete(previous);
-                File.Replace(candidate, ConfigPath, previous);
-            }
-            else
-            {
-                File.Move(candidate, ConfigPath);
-            }
-        }, cancellationToken);
+        await Task.Run(() => AtomicFile.ReplaceWithBackup(candidate, ConfigPath, previous), cancellationToken);
 
         return true;
     }
@@ -215,30 +204,14 @@ public sealed class RcloneEnvironment
 
         try
         {
-            using var proc = Process.Start(psi);
-            if (proc is null)
+            if (!File.Exists(rcloneBinary))
                 return false;
-
-            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
-            var stderrTask = proc.StandardError.ReadToEndAsync();
 
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             cts.CancelAfter(TimeSpan.FromSeconds(15));
 
-            while (!proc.HasExited)
-            {
-                cts.Token.ThrowIfCancellationRequested();
-                proc.WaitForExit(100);
-            }
-
-            await stdoutTask;
-            await stderrTask;
-
-            return proc.ExitCode == 0;
-        }
-        catch (OperationCanceledException)
-        {
-            return false;
+            var (_, _, exitCode) = await RcloneProcessRunner.RunAsync(psi, cts.Token);
+            return exitCode == 0;
         }
         catch
         {
@@ -284,15 +257,4 @@ public sealed class RcloneEnvironment
         return await task;
     }
 
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-                File.Delete(path);
-        }
-        catch
-        {
-        }
-    }
 }
