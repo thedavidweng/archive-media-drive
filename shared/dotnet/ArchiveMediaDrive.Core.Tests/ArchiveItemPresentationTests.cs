@@ -63,4 +63,14 @@ public sealed class ArchiveItemPresentationTests
         };
         Assert.True(ArchiveItemPresentation.HasMultipleDistinctVideos(parts));
     }
+
+    [Theory]
+    [InlineData("Movie_512kb.mp4", "movie")]
+    [InlineData("Movie.ia.mp4", "movie")]
+    [InlineData("_ia.mp4", "")]
+    [InlineData("_512kb.mp4", "")]
+    public void DerivativeBaseName_strips_derivative_suffixes(string filename, string expected)
+    {
+        Assert.Equal(expected, ArchiveItemPresentation.DerivativeBaseName(filename));
+    }
 }

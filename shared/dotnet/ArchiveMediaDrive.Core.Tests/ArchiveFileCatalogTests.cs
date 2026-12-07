@@ -1,3 +1,6 @@
+using System.Net;
+using System.Net.Http;
+using System.Text;
 using System.Text.Json;
 using ArchiveMediaDrive.Core;
 using Xunit;
@@ -26,5 +29,40 @@ public sealed class ArchiveFileCatalogTests
         Assert.Equal(1460919152, nodes[0].Size);
         Assert.True(ChannelMappingService.IsVideo(nodes[0]));
         Assert.False(ChannelMappingService.IsVideo(nodes[2]));
+    }
+
+    private sealed class GatedHandler : HttpMessageHandler
+    {
+        public readonly TaskCompletionSource<bool> Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Calls;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref Calls);
+            await Release.Task.WaitAsync(cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"result":[{"name":"a.mp4","format":"MPEG4","size":"10"}]}""", Encoding.UTF8, "application/json"),
+            };
+        }
+    }
+
+    [Fact]
+    public async Task ListRootAsync_shares_one_fetch_and_one_cancelled_caller_does_not_fail_others()
+    {
+        var handler = new GatedHandler();
+        var catalog = new ArchiveFileCatalog(new HttpClient(handler));
+        using var firstCts = new CancellationTokenSource();
+
+        var first = catalog.ListRootAsync("item", firstCts.Token);
+        var second = catalog.ListRootAsync("item", CancellationToken.None);
+        firstCts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+
+        handler.Release.SetResult(true);
+        var nodes = await second;
+
+        Assert.Single(nodes);
+        Assert.Equal(1, handler.Calls);
     }
 }

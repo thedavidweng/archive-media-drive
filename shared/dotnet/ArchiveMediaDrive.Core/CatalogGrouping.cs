@@ -27,10 +27,18 @@ public static class CatalogGrouping
                 continue;
             }
 
-            foreach (var sub in pair.Value.GroupBy(i => SecondaryKey(pair.Key, i), StringComparer.Ordinal))
+            var subs = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var item in pair.Value)
+            {
+                var key = SecondaryKey(pair.Key, item);
+                subs.TryGetValue(key, out var count);
+                subs[key] = count + 1;
+            }
+
+            foreach (var sub in subs)
             {
                 var key = pair.Key + "/" + sub.Key;
-                groups.Add(new CatalogGroup(key, SecondaryName(pair.Key, sub.Key), sub.Count()));
+                groups.Add(new CatalogGroup(key, SecondaryName(pair.Key, sub.Key), sub.Value));
             }
         }
 
@@ -46,14 +54,26 @@ public static class CatalogGrouping
         var primary = parts[0];
         var secondary = parts.Length > 1 ? parts[1] : null;
 
-        var selected = items.Where(i => string.Equals(PrimaryKey(i), primary, StringComparison.Ordinal));
-        if (secondary is not null)
-            selected = selected.Where(i => string.Equals(SecondaryKey(primary, i), secondary, StringComparison.Ordinal));
+        var selected = new List<ResolvedItem>();
+        foreach (var item in items)
+        {
+            if (!string.Equals(PrimaryKey(item), primary, StringComparison.Ordinal))
+                continue;
+            if (secondary is not null && !string.Equals(SecondaryKey(primary, item), secondary, StringComparison.Ordinal))
+                continue;
+            selected.Add(item);
+        }
 
-        return selected
-            .OrderBy(i => i.DisplayName, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(i => i.Identifier, StringComparer.Ordinal)
-            .ToList();
+        selected.Sort(CompareItems);
+        return selected;
+    }
+
+    private static int CompareItems(ResolvedItem a, ResolvedItem b)
+    {
+        var byName = string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase);
+        if (byName != 0)
+            return byName;
+        return string.Compare(a.Identifier, b.Identifier, StringComparison.Ordinal);
     }
 
     internal static string PrimaryKey(ResolvedItem item)
