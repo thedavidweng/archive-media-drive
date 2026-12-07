@@ -13,7 +13,7 @@ public sealed class ArchiveFileCatalog : IArchiveFileCatalog
     private readonly HttpClient _http;
     private readonly string? _cacheDirectory;
     private readonly ConcurrentDictionary<string, IReadOnlyList<RawNode>> _memory = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, Task<IReadOnlyList<RawNode>>> _inFlight = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Lazy<Task<IReadOnlyList<RawNode>>>> _inFlight = new(StringComparer.Ordinal);
 
     public ArchiveFileCatalog(HttpClient http, string? cacheDirectory = null)
     {
@@ -36,8 +36,28 @@ public sealed class ArchiveFileCatalog : IArchiveFileCatalog
             }
         }
 
-        var task = _inFlight.GetOrAdd(identifier, _ => FetchCore(identifier, cancellationToken));
-        return task;
+        // One shared fetch per identifier. It does not use any single caller's
+        // token, so one cancelled request cannot fail the others; each caller
+        // still stops waiting when its own token is cancelled.
+        var fetch = _inFlight.GetOrAdd(
+            identifier,
+            id => new Lazy<Task<IReadOnlyList<RawNode>>>(() => FetchCore(id, CancellationToken.None)));
+        return WaitWithCancellation(fetch.Value, cancellationToken);
+    }
+
+    private static async Task<T> WaitWithCancellation<T>(Task<T> task, CancellationToken cancellationToken)
+    {
+        if (!cancellationToken.CanBeCanceled || task.IsCompleted)
+            return await task.ConfigureAwait(false);
+
+        var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (cancellationToken.Register(() => cancelled.TrySetResult(true)))
+        {
+            if (await Task.WhenAny(task, cancelled.Task).ConfigureAwait(false) != task)
+                throw new OperationCanceledException(cancellationToken);
+        }
+
+        return await task.ConfigureAwait(false);
     }
 
     private async Task<IReadOnlyList<RawNode>> FetchCore(string identifier, CancellationToken cancellationToken)
@@ -137,8 +157,9 @@ public sealed class ArchiveFileCatalog : IArchiveFileCatalog
             try
             {
                 if (File.Exists(finalPath))
-                    File.Delete(finalPath);
-                File.Move(tempPath, finalPath);
+                    File.Replace(tempPath, finalPath, null);
+                else
+                    File.Move(tempPath, finalPath);
             }
             catch
             {

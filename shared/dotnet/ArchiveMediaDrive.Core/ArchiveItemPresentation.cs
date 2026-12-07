@@ -274,7 +274,7 @@ public static class ArchiveItemPresentation
     {
         foreach (var suffix in DerivativeSuffixes)
         {
-            if (name.Length > suffix.Length && name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            if (name.Length >= suffix.Length && name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
                 return name.Substring(0, name.Length - suffix.Length);
         }
 
