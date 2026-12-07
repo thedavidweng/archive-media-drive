@@ -115,7 +115,7 @@ public sealed class RcloneRuntimeManager : IRcloneRuntimeManager
     private const long MaxDownloadBytes = 128L * 1024 * 1024;
     private const long MaxExtractedTotalBytes = 256L * 1024 * 1024;
     private const int MaxExtractedFiles = 1024;
-    private const int DownloadBufferSize = 8192;
+    private const int DownloadBufferSize = 80 * 1024;
 
     private readonly string _dataDirectory;
     private readonly RcloneManifest _manifest;
@@ -179,13 +179,12 @@ public sealed class RcloneRuntimeManager : IRcloneRuntimeManager
         var tempExtract = Path.Combine(RuntimeDirectory, $".extract-{Guid.NewGuid():N}");
         try
         {
+            string actualHash;
             using (var stream = await _downloader.OpenAsync(asset.Filename, cancellationToken))
             using (var file = File.Create(tempArchive))
             {
-                await CopyWithLimitAsync(stream, file, MaxDownloadBytes, cancellationToken);
+                actualHash = await CopyWithLimitAsync(stream, file, MaxDownloadBytes, cancellationToken);
             }
-
-            var actualHash = ComputeSha256(tempArchive);
             if (!string.Equals(actualHash, asset.Sha256, StringComparison.OrdinalIgnoreCase))
                 throw new RcloneRuntimeException($"checksum mismatch for {asset.Filename}: expected {asset.Sha256}, got {actualHash}");
 
@@ -283,8 +282,9 @@ public sealed class RcloneRuntimeManager : IRcloneRuntimeManager
         return Task.CompletedTask;
     }
 
-    private static async Task CopyWithLimitAsync(Stream source, FileStream destination, long maxBytes, CancellationToken cancellationToken)
+    private static async Task<string> CopyWithLimitAsync(Stream source, FileStream destination, long maxBytes, CancellationToken cancellationToken)
     {
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var buffer = new byte[DownloadBufferSize];
         long total = 0;
         int read;
@@ -293,8 +293,11 @@ public sealed class RcloneRuntimeManager : IRcloneRuntimeManager
             total += read;
             if (total > maxBytes)
                 throw new RcloneRuntimeException($"download exceeds maximum size of {maxBytes} bytes");
+            hasher.AppendData(buffer, 0, read);
             await destination.WriteAsync(buffer, 0, read, cancellationToken);
         }
+
+        return BitConverter.ToString(hasher.GetHashAndReset()).Replace("-", string.Empty).ToLowerInvariant();
     }
 
     private static ZipArchiveEntry ValidateArchiveSafety(ZipArchive archive)
@@ -370,21 +373,11 @@ public sealed class RcloneRuntimeManager : IRcloneRuntimeManager
         try
         {
             File.WriteAllText(temp, json);
-            if (File.Exists(path))
-            {
-                var backup = path + ".previous";
-                if (File.Exists(backup))
-                    File.Delete(backup);
-                File.Replace(temp, path, backup);
-            }
-            else
-            {
-                File.Move(temp, path);
-            }
+            AtomicFile.ReplaceWithBackup(temp, path, path + ".previous");
         }
         finally
         {
-            try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+            AtomicFile.TryDelete(temp);
         }
     }
 

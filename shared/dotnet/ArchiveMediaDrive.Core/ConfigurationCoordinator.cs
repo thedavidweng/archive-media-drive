@@ -87,14 +87,16 @@ public sealed class ConfigurationCoordinator : IConfigurationCoordinator
                 await _refresh.RefreshAsync(source, cancellationToken);
             }
 
-            var hasConfig = await _environment.WriteCombineConfigAsync(normalized, _resolver, cancellationToken);
-
             if (_mount is not null)
             {
+                var hasConfig = await _mount.UpdateSourcesAsync(normalized, cancellationToken);
                 await _mount.StopAsync(cancellationToken);
-                await _mount.UpdateSourcesAsync(normalized, cancellationToken);
                 if (hasConfig)
                     await _mount.StartAsync(cancellationToken);
+            }
+            else
+            {
+                await _environment.WriteCombineConfigAsync(normalized, _resolver, cancellationToken);
             }
 
             return new ConfigurationResult { Succeeded = true, Hash = newHash, Sources = normalized, HashChanged = true };
@@ -245,15 +247,7 @@ public sealed class ConfigurationCoordinator : IConfigurationCoordinator
         await Task.Run(() =>
         {
             File.WriteAllText(candidate, json, Encoding.UTF8);
-            if (File.Exists(_sourcesPath))
-            {
-                TryDelete(_previousSourcesPath);
-                File.Replace(candidate, _sourcesPath, _previousSourcesPath);
-            }
-            else
-            {
-                File.Move(candidate, _sourcesPath);
-            }
+            AtomicFile.ReplaceWithBackup(candidate, _sourcesPath, _previousSourcesPath);
         }, cancellationToken);
     }
 
@@ -276,7 +270,7 @@ public sealed class ConfigurationCoordinator : IConfigurationCoordinator
         {
             if (File.Exists(_previousSourcesPath))
             {
-                TryDelete(_sourcesPath);
+                AtomicFile.TryDelete(_sourcesPath);
                 File.Move(_previousSourcesPath, _sourcesPath);
             }
         }, cancellationToken);
@@ -299,7 +293,7 @@ public sealed class ConfigurationCoordinator : IConfigurationCoordinator
         {
             if (File.Exists(rclonePrevious))
             {
-                TryDelete(_environment.ConfigPath);
+                AtomicFile.TryDelete(_environment.ConfigPath);
                 File.Move(rclonePrevious, _environment.ConfigPath);
             }
         }, cancellationToken);
@@ -314,18 +308,6 @@ public sealed class ConfigurationCoordinator : IConfigurationCoordinator
             catch
             {
             }
-        }
-    }
-
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-                File.Delete(path);
-        }
-        catch
-        {
         }
     }
 }
