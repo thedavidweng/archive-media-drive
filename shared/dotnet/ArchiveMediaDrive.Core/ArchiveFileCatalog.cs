@@ -13,6 +13,7 @@ public sealed class ArchiveFileCatalog : IArchiveFileCatalog
     private readonly HttpClient _http;
     private readonly string? _cacheDirectory;
     private readonly ConcurrentDictionary<string, IReadOnlyList<RawNode>> _memory = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Task<IReadOnlyList<RawNode>>> _inFlight = new(StringComparer.Ordinal);
 
     public ArchiveFileCatalog(HttpClient http, string? cacheDirectory = null)
     {
@@ -20,10 +21,10 @@ public sealed class ArchiveFileCatalog : IArchiveFileCatalog
         _cacheDirectory = cacheDirectory;
     }
 
-    public async Task<IReadOnlyList<RawNode>> ListRootAsync(string identifier, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<RawNode>> ListRootAsync(string identifier, CancellationToken cancellationToken)
     {
         if (_memory.TryGetValue(identifier, out var cached))
-            return cached;
+            return Task.FromResult(cached);
 
         if (_cacheDirectory is not null)
         {
@@ -31,22 +32,35 @@ public sealed class ArchiveFileCatalog : IArchiveFileCatalog
             if (disk is not null)
             {
                 _memory[identifier] = disk;
-                return disk;
+                return Task.FromResult(disk);
             }
         }
 
-        var url = "https://archive.org/metadata/" + Uri.EscapeDataString(identifier) + "/files";
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        req.Headers.TryAddWithoutValidation("User-Agent", "ArchiveMediaDrive/0.1");
-        using var resp = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
-        using var stream = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
-        using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var task = _inFlight.GetOrAdd(identifier, _ => FetchCore(identifier, cancellationToken));
+        return task;
+    }
 
-        var nodes = ParseFiles(identifier, doc.RootElement);
-        _memory[identifier] = nodes;
-        TryWriteDisk(identifier, nodes);
-        return nodes;
+    private async Task<IReadOnlyList<RawNode>> FetchCore(string identifier, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var url = "https://archive.org/metadata/" + Uri.EscapeDataString(identifier) + "/files";
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.TryAddWithoutValidation("User-Agent", "ArchiveMediaDrive/0.1");
+            using var resp = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
+            using var stream = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            var nodes = ParseFiles(identifier, doc.RootElement);
+            _memory[identifier] = nodes;
+            TryWriteDisk(identifier, nodes);
+            return nodes;
+        }
+        finally
+        {
+            _inFlight.TryRemove(identifier, out _);
+        }
     }
 
     internal static IReadOnlyList<RawNode> ParseFiles(string identifier, JsonElement root)
@@ -62,7 +76,7 @@ public sealed class ArchiveFileCatalog : IArchiveFileCatalog
         if (root.ValueKind != JsonValueKind.Array)
             return Array.Empty<RawNode>();
 
-        var nodes = new List<RawNode>();
+        var nodes = new List<RawNode>(root.GetArrayLength());
         foreach (var file in root.EnumerateArray())
         {
             var name = file.TryGetProperty("name", out var n) ? n.GetString() : null;
@@ -99,7 +113,8 @@ public sealed class ArchiveFileCatalog : IArchiveFileCatalog
             var path = DiskPath(identifier);
             if (path is null || !File.Exists(path))
                 return null;
-            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            using var stream = File.OpenRead(path);
+            using var doc = JsonDocument.Parse(stream);
             return ParseFiles(identifier, doc.RootElement);
         }
         catch
@@ -116,7 +131,26 @@ public sealed class ArchiveFileCatalog : IArchiveFileCatalog
         {
             Directory.CreateDirectory(_cacheDirectory);
             var payload = new { result = nodes.Select(n => new { name = n.Path, size = n.Size?.ToString(), format = n.Format }) };
-            File.WriteAllText(DiskPath(identifier)!, JsonSerializer.Serialize(payload));
+            var finalPath = DiskPath(identifier)!;
+            var tempPath = finalPath + ".tmp." + Guid.NewGuid().ToString("N");
+            File.WriteAllText(tempPath, JsonSerializer.Serialize(payload));
+            try
+            {
+                if (File.Exists(finalPath))
+                    File.Delete(finalPath);
+                File.Move(tempPath, finalPath);
+            }
+            catch
+            {
+                try
+                {
+                    if (File.Exists(tempPath))
+                        File.Delete(tempPath);
+                }
+                catch
+                {
+                }
+            }
         }
         catch
         {
