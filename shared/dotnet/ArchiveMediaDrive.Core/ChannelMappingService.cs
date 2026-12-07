@@ -1,6 +1,3 @@
-using System.Collections.Concurrent;
-using System.Security.Cryptography;
-using System.Text;
 
 namespace ArchiveMediaDrive.Core;
 
@@ -30,44 +27,19 @@ public sealed class ChannelPageResult
 
 public sealed class ChannelMappingService
 {
-    private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".mp4", ".m4v", ".mkv", ".ogv", ".avi", ".mpeg", ".mpg", ".mov", ".webm", ".wmv", ".flv", ".3gp", ".ts", ".m2ts", ".mts", ".vob", ".divx",
-    };
-
-    private static readonly HashSet<string> AudioExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".mp3", ".flac", ".ogg", ".oga", ".wav", ".m4a", ".aac", ".opus", ".weba",
-    };
-
-    private static readonly HashSet<string> VideoFormats = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "MPEG4", "512Kb MPEG4", "Matroska", "h.264", "h.264 HD", "h.264 IA", "AVI", "QuickTime", "WebM", "Ogg Video", "MPEG2", "MPEG1", "Windows Media", "Flash Video", "3GP", "Cinepack", "DivX",
-    };
-
-    private static readonly HashSet<string> AudioFormats = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "MP3", "VBR MP3", "128Kbps MP3", "64Kbps MP3", "Flac", "24bit Flac", "Ogg Audio", "Ogg Vorbis", "Vorbis", "WAV", "AAC", "Apple Lossless Audio",
-    };
-
-    private static readonly HashSet<string> JunkFolderNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "history", "thumbs", "__ia_thumb", "__macosx", "_thumbs", "derivatives",
-    };
-
     private const int MaxFoldersToInspect = 25;
 
-    internal static readonly TimeSpan FailedRefreshRetryDelay = TimeSpan.FromSeconds(60);
+    internal static readonly TimeSpan FailedRefreshRetryDelay = SourceCatalogCoordinator.FailedRefreshRetryDelay;
 
-    private readonly SourceRefreshService _refresh;
-    private readonly ISourceSnapshotStore _store;
     private readonly IRcloneGateway _gateway;
     private readonly IArchiveFileCatalog? _files;
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> _sourceLocks = new();
-    private readonly object _backgroundLock = new();
-    private readonly Dictionary<string, Task> _backgroundRefreshes = new(StringComparer.Ordinal);
+    private readonly SourceCatalogCoordinator _catalog;
 
-    public event Action<string>? RefreshCompleted;
+    public event Action<string>? RefreshCompleted
+    {
+        add => _catalog.RefreshCompleted += value;
+        remove => _catalog.RefreshCompleted -= value;
+    }
 
     public ChannelMappingService(
         SourceRefreshService refresh,
@@ -75,8 +47,7 @@ public sealed class ChannelMappingService
         IRcloneGateway gateway,
         IArchiveFileCatalog? files = null)
     {
-        _refresh = refresh;
-        _store = store;
+        _catalog = new SourceCatalogCoordinator(refresh, store);
         _gateway = gateway;
         _files = files;
     }
@@ -87,16 +58,28 @@ public sealed class ChannelMappingService
             return ListSources(sources);
 
         if (folderId.StartsWith("source/", StringComparison.Ordinal))
-            return await ListItemsInSourceAsync(folderId.Substring("source/".Length), sources, cancellationToken);
+            return await ListItemsInSourceAsync(folderId.Substring("source/".Length), sources, cancellationToken).ConfigureAwait(false);
 
         if (folderId.StartsWith("group/", StringComparison.Ordinal))
-            return await ListGroupAsync(folderId.Substring("group/".Length), sources, cancellationToken);
+            return await ListGroupAsync(folderId.Substring("group/".Length), sources, cancellationToken).ConfigureAwait(false);
 
         if (folderId.StartsWith("item/", StringComparison.Ordinal))
-            return await ListFilesInItemAsync(folderId.Substring("item/".Length), cancellationToken);
+            return await ListFilesInItemAsync(folderId.Substring("item/".Length), cancellationToken).ConfigureAwait(false);
 
         return new ChannelPageResult();
     }
+
+    public Task<SourceSnapshot> RefreshSourceAsync(SourceDefinition source, bool onlyIfStale, CancellationToken cancellationToken, TimeSpan lookAhead = default)
+        => _catalog.RefreshSourceAsync(source, onlyIfStale, cancellationToken, lookAhead);
+
+    public Task WaitForBackgroundRefreshesAsync()
+        => _catalog.WaitForBackgroundRefreshesAsync();
+
+    public static bool IsJunkFolder(string name) => MediaFileClassifier.IsJunkFolder(name);
+
+    public static bool IsVideo(RawNode node) => MediaFileClassifier.IsVideo(node);
+
+    public static bool IsAudio(RawNode node) => MediaFileClassifier.IsAudio(node);
 
     private static ChannelPageResult ListSources(IReadOnlyList<SourceDefinition> sources)
     {
@@ -121,7 +104,7 @@ public sealed class ChannelMappingService
         if (source is null)
             return new ChannelPageResult();
 
-        var (catalog, warning) = await GetCatalogAsync(source, cancellationToken);
+        var (catalog, warning) = await _catalog.GetCatalogAsync(source, cancellationToken).ConfigureAwait(false);
 
         if (CatalogGrouping.ShouldGroup(catalog.Count))
         {
@@ -138,7 +121,7 @@ public sealed class ChannelMappingService
             return new ChannelPageResult { Items = folders, Warning = warning };
         }
 
-        return new ChannelPageResult { Items = await ToPlayableDtosAsync(catalog, cancellationToken), Warning = warning };
+        return new ChannelPageResult { Items = await ToPlayableDtosAsync(catalog, cancellationToken).ConfigureAwait(false), Warning = warning };
     }
 
     private async Task<ChannelPageResult> ListGroupAsync(string groupPath, IReadOnlyList<SourceDefinition> sources, CancellationToken cancellationToken)
@@ -151,34 +134,34 @@ public sealed class ChannelMappingService
         if (source is null)
             return new ChannelPageResult();
 
-        var (catalog, warning) = await GetCatalogAsync(source, cancellationToken);
-        return new ChannelPageResult { Items = await ToPlayableDtosAsync(CatalogGrouping.SelectGroup(catalog, parts[1]), cancellationToken), Warning = warning };
+        var (catalog, warning) = await _catalog.GetCatalogAsync(source, cancellationToken).ConfigureAwait(false);
+        return new ChannelPageResult { Items = await ToPlayableDtosAsync(CatalogGrouping.SelectGroup(catalog, parts[1]), cancellationToken).ConfigureAwait(false), Warning = warning };
     }
 
     private async Task<List<ChannelItemDto>> ToPlayableDtosAsync(IReadOnlyList<ResolvedItem> catalog, CancellationToken cancellationToken)
     {
         var result = new ChannelItemDto[catalog.Count];
-        using var gate = new SemaphoreSlim(8);
-        var tasks = new Task[catalog.Count];
-        for (var i = 0; i < catalog.Count; i++)
+        if (catalog.Count == 0)
+            return result.ToList();
+
+        var next = -1;
+        var workerCount = Math.Min(8, catalog.Count);
+        var workers = new Task[workerCount];
+        for (var w = 0; w < workerCount; w++)
         {
-            var index = i;
-            var entry = catalog[i];
-            tasks[i] = Task.Run(async () =>
+            workers[w] = Task.Run(async () =>
             {
-                await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-                try
+                while (true)
                 {
-                    result[index] = await ToPlayableDtoAsync(entry, cancellationToken).ConfigureAwait(false);
-                }
-                finally
-                {
-                    gate.Release();
+                    var index = Interlocked.Increment(ref next);
+                    if (index >= catalog.Count)
+                        return;
+                    result[index] = await ToPlayableDtoAsync(catalog[index], cancellationToken).ConfigureAwait(false);
                 }
             }, cancellationToken);
         }
 
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        await Task.WhenAll(workers).ConfigureAwait(false);
         return result.ToList();
     }
 
@@ -204,13 +187,13 @@ public sealed class ChannelMappingService
             else
                 nodes = await _gateway.ListAsync(entry.Identifier, "", cancellationToken).ConfigureAwait(false);
 
-            var videos = nodes.Where(n => n.Kind != RawNodeKind.Directory && IsVideo(n)).ToList();
+            var videos = nodes.Where(n => n.Kind != RawNodeKind.Directory && MediaFileClassifier.IsVideo(n)).ToList();
             if (ArchiveItemPresentation.HasMultipleDistinctVideos(videos))
                 return folder;
 
             var playable = videos.Count > 0
                 ? videos
-                : nodes.Where(n => n.Kind != RawNodeKind.Directory && IsAudio(n)).ToList();
+                : nodes.Where(n => n.Kind != RawNodeKind.Directory && MediaFileClassifier.IsAudio(n)).ToList();
             var best = ArchiveItemPresentation.SelectPreferredPlayable(playable, atItemRoot: true).FirstOrDefault();
             if (best is null)
                 return folder;
@@ -220,7 +203,7 @@ public sealed class ChannelMappingService
                 Name = entry.DisplayName,
                 Id = $"play/{entry.Identifier}",
                 Kind = ChannelItemKind.Media,
-                MediaType = GetMediaType(best.Name),
+                MediaType = MediaFileClassifier.GetMediaType(best.Name),
                 MediaUrl = ArchiveItemPresentation.DownloadUrl(entry.Identifier, best.Path),
                 Size = best.Size,
                 Format = best.Format,
@@ -255,109 +238,6 @@ public sealed class ChannelMappingService
         }
     }
 
-    private static TimeSpan MaxAge(SourceDefinition source)
-        => TimeSpan.FromMinutes(source.RefreshMinutes > 0 ? source.RefreshMinutes : 360);
-
-    private static bool NeedsRefresh(SourceSnapshot snapshot, SourceDefinition source, DateTimeOffset now, TimeSpan lookAhead = default)
-        => snapshot.LastError is not null
-            ? now - snapshot.LastAttempt >= FailedRefreshRetryDelay
-            : now + lookAhead - snapshot.RefreshedAt >= MaxAge(source);
-
-    private async Task<(IReadOnlyList<ResolvedItem> Items, string? Warning)> GetCatalogAsync(SourceDefinition source, CancellationToken cancellationToken)
-    {
-        if (source.Kind == SourceKind.Item)
-        {
-            var identifier = SourceNormalizer.NormalizeValue(SourceKind.Item, source.Value);
-            return (new[] { new ResolvedItem { Identifier = identifier, Title = source.Name } }, null);
-        }
-
-        var snapshot = await _store.GetAsync(source.Id, cancellationToken);
-        var now = DateTimeOffset.UtcNow;
-        var missingCatalog = snapshot is not null && snapshot.Items is null && snapshot.Identifiers.Count > 0;
-
-        if (snapshot is { } good && !missingCatalog && good.Catalog.Count > 0)
-        {
-            if (NeedsRefresh(good, source, now))
-                StartBackgroundRefresh(source);
-            return (good.Catalog, good.LastError);
-        }
-
-        if (snapshot is { } empty && !missingCatalog && empty.LastError is not null
-            && now - empty.LastAttempt < FailedRefreshRetryDelay)
-        {
-            return (empty.Catalog, empty.LastError);
-        }
-
-        if (snapshot is { } fresh && !missingCatalog && fresh.LastError is null && now - fresh.RefreshedAt < MaxAge(source))
-            return (fresh.Catalog, null);
-
-        var refreshed = await RefreshSourceAsync(source, onlyIfStale: false, cancellationToken);
-        return (refreshed.Catalog, refreshed.LastError);
-    }
-
-    public async Task<SourceSnapshot> RefreshSourceAsync(SourceDefinition source, bool onlyIfStale, CancellationToken cancellationToken, TimeSpan lookAhead = default)
-    {
-        var gate = _sourceLocks.GetOrAdd(source.Id, _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken);
-        try
-        {
-            var current = await _store.GetAsync(source.Id, cancellationToken);
-            var now = DateTimeOffset.UtcNow;
-            if (current is not null)
-            {
-                var missingCatalog = current.Items is null && current.Identifiers.Count > 0;
-                var skip = onlyIfStale
-                    ? !missingCatalog && !NeedsRefresh(current, source, now, lookAhead)
-                    : !missingCatalog && current.LastError is null && current.Catalog.Count > 0 && now - current.RefreshedAt < TimeSpan.FromSeconds(30);
-                if (skip)
-                    return current;
-            }
-
-            var refreshed = await _refresh.RefreshAsync(source, cancellationToken);
-            RefreshCompleted?.Invoke(refreshed.LastError is null
-                ? $"{source.Id}: refreshed, {refreshed.Count} items"
-                : $"{source.Id}: refresh failed ({refreshed.LastError}); keeping {refreshed.Catalog.Count} items");
-            return refreshed;
-        }
-        finally
-        {
-            gate.Release();
-        }
-    }
-
-    private void StartBackgroundRefresh(SourceDefinition source)
-    {
-        lock (_backgroundLock)
-        {
-            if (_backgroundRefreshes.ContainsKey(source.Id))
-                return;
-
-            _backgroundRefreshes[source.Id] = Task.Run(async () =>
-            {
-                try
-                {
-                    await RefreshSourceAsync(source, onlyIfStale: true, CancellationToken.None);
-                }
-                catch
-                {
-                }
-                finally
-                {
-                    lock (_backgroundLock)
-                        _backgroundRefreshes.Remove(source.Id);
-                }
-            });
-        }
-    }
-
-    public Task WaitForBackgroundRefreshesAsync()
-    {
-        Task[] running;
-        lock (_backgroundLock)
-            running = _backgroundRefreshes.Values.ToArray();
-        return Task.WhenAll(running);
-    }
-
     private async Task<ChannelPageResult> ListFilesInItemAsync(string itemPath, CancellationToken cancellationToken)
     {
         var parts = itemPath.Split(new[] { '/' }, 2);
@@ -366,20 +246,39 @@ public sealed class ChannelMappingService
         var atRoot = string.IsNullOrEmpty(relativePath);
         var imageUrl = ArchiveItemPresentation.ThumbnailUrl(identifier);
 
-        var nodes = await _gateway.ListAsync(identifier, relativePath, cancellationToken);
-        var candidateFolders = nodes.Where(n => n.Kind == RawNodeKind.Directory && !IsJunkFolder(n.Name)).ToList();
-        var videos = nodes.Where(n => n.Kind != RawNodeKind.Directory && IsVideo(n)).ToList();
+        var nodes = await _gateway.ListAsync(identifier, relativePath, cancellationToken).ConfigureAwait(false);
+        var candidateFolders = nodes.Where(n => n.Kind == RawNodeKind.Directory && !MediaFileClassifier.IsJunkFolder(n.Name)).Take(MaxFoldersToInspect).ToList();
+        var videos = nodes.Where(n => n.Kind != RawNodeKind.Directory && MediaFileClassifier.IsVideo(n)).ToList();
 
-        var folders = new List<RawNode>();
-        foreach (var folder in candidateFolders.Take(MaxFoldersToInspect))
+        var probeResults = new bool[candidateFolders.Count];
+        using (var probeGate = new SemaphoreSlim(6))
         {
-            if (await ContainsVideoAsync(identifier, folder.Path, 1, cancellationToken))
-                folders.Add(folder);
+            var probes = new Task[candidateFolders.Count];
+            for (var i = 0; i < candidateFolders.Count; i++)
+            {
+                var index = i;
+                probes[i] = Task.Run(async () =>
+                {
+                    await probeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        probeResults[index] = await ContainsVideoAsync(identifier, candidateFolders[index].Path, 1, cancellationToken).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        probeGate.Release();
+                    }
+                }, cancellationToken);
+            }
+
+            await Task.WhenAll(probes).ConfigureAwait(false);
         }
+
+        var folders = candidateFolders.Where((_, i) => probeResults[i]).ToList();
 
         var playable = videos;
         if (videos.Count == 0 && folders.Count == 0)
-            playable = nodes.Where(n => n.Kind != RawNodeKind.Directory && IsAudio(n)).ToList();
+            playable = nodes.Where(n => n.Kind != RawNodeKind.Directory && MediaFileClassifier.IsAudio(n)).ToList();
 
         playable = ArchiveItemPresentation.SelectPreferredPlayable(playable, atRoot).ToList();
 
@@ -396,23 +295,44 @@ public sealed class ChannelMappingService
             });
         }
 
-        foreach (var node in playable)
+        var mediaItems = new ChannelItemDto[playable.Count];
+        using (var linkGate = new SemaphoreSlim(8))
         {
-            var url = await _gateway.GetPublicLinkAsync(identifier, node.Path, cancellationToken);
-            items.Add(new ChannelItemDto
+            var linkTasks = new Task[playable.Count];
+            for (var i = 0; i < playable.Count; i++)
             {
-                Name = node.Name,
-                Id = ComputeStableId(identifier, node.Path),
-                Kind = ChannelItemKind.Media,
-                MediaType = GetMediaType(node.Name),
-                MediaUrl = url.ToString(),
-                Size = node.Size,
-                Format = node.Format,
-                Identifier = identifier,
-                ImageUrl = imageUrl,
-            });
+                var index = i;
+                var node = playable[i];
+                linkTasks[i] = Task.Run(async () =>
+                {
+                    await linkGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        var url = await _gateway.GetPublicLinkAsync(identifier, node.Path, cancellationToken).ConfigureAwait(false);
+                        mediaItems[index] = new ChannelItemDto
+                        {
+                            Name = node.Name,
+                            Id = MediaFileClassifier.ComputeStableId(identifier, node.Path),
+                            Kind = ChannelItemKind.Media,
+                            MediaType = MediaFileClassifier.GetMediaType(node.Name),
+                            MediaUrl = url.ToString(),
+                            Size = node.Size,
+                            Format = node.Format,
+                            Identifier = identifier,
+                            ImageUrl = imageUrl,
+                        };
+                    }
+                    finally
+                    {
+                        linkGate.Release();
+                    }
+                }, cancellationToken);
+            }
+
+            await Task.WhenAll(linkTasks).ConfigureAwait(false);
         }
 
+        items.AddRange(mediaItems);
         return new ChannelPageResult { Items = items };
     }
 
@@ -420,15 +340,15 @@ public sealed class ChannelMappingService
     {
         try
         {
-            var inside = await _gateway.ListAsync(identifier, folderPath, cancellationToken);
-            if (inside.Any(n => n.Kind != RawNodeKind.Directory && IsVideo(n)))
+            var inside = await _gateway.ListAsync(identifier, folderPath, cancellationToken).ConfigureAwait(false);
+            if (inside.Any(n => n.Kind != RawNodeKind.Directory && MediaFileClassifier.IsVideo(n)))
                 return true;
 
             if (depth <= 0)
                 return false;
-            foreach (var sub in inside.Where(n => n.Kind == RawNodeKind.Directory && !IsJunkFolder(n.Name)).Take(10))
+            foreach (var sub in inside.Where(n => n.Kind == RawNodeKind.Directory && !MediaFileClassifier.IsJunkFolder(n.Name)).Take(10))
             {
-                if (await ContainsVideoAsync(identifier, sub.Path, depth - 1, cancellationToken))
+                if (await ContainsVideoAsync(identifier, sub.Path, depth - 1, cancellationToken).ConfigureAwait(false))
                     return true;
             }
 
@@ -442,43 +362,5 @@ public sealed class ChannelMappingService
         {
             return true;
         }
-    }
-
-    public static bool IsJunkFolder(string name)
-        => name.StartsWith(".", StringComparison.Ordinal)
-            || name.EndsWith(".thumbs", StringComparison.OrdinalIgnoreCase)
-            || JunkFolderNames.Contains(name.Trim());
-
-    public static bool IsVideo(RawNode node)
-    {
-        var ext = Path.GetExtension(node.Name) ?? "";
-        if (VideoExtensions.Contains(ext))
-            return true;
-        if (AudioExtensions.Contains(ext))
-            return false;
-        return !string.IsNullOrEmpty(node.Format) && VideoFormats.Contains(node.Format!);
-    }
-
-    public static bool IsAudio(RawNode node)
-    {
-        var ext = Path.GetExtension(node.Name) ?? "";
-        if (AudioExtensions.Contains(ext))
-            return true;
-        if (VideoExtensions.Contains(ext))
-            return false;
-        return !string.IsNullOrEmpty(node.Format) && AudioFormats.Contains(node.Format!);
-    }
-
-    private static string GetMediaType(string filename)
-    {
-        return AudioExtensions.Contains(Path.GetExtension(filename) ?? "") ? "Audio" : "Video";
-    }
-
-    private static string ComputeStableId(string identifier, string relativePath)
-    {
-        var input = $"ia:{identifier}/{relativePath}";
-        using var sha = SHA256.Create();
-        var hash = sha.ComputeHash(Encoding.UTF8.GetBytes(input));
-        return BitConverter.ToString(hash).Replace("-", string.Empty).ToLowerInvariant();
     }
 }
