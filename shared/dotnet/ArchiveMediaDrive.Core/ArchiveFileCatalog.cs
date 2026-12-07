@@ -153,9 +153,9 @@ public sealed class ArchiveFileCatalog : IArchiveFileCatalog
             var payload = new { result = nodes.Select(n => new { name = n.Path, size = n.Size?.ToString(), format = n.Format }) };
             var finalPath = DiskPath(identifier)!;
             var tempPath = finalPath + ".tmp." + Guid.NewGuid().ToString("N");
-            File.WriteAllText(tempPath, JsonSerializer.Serialize(payload));
             try
             {
+                File.WriteAllText(tempPath, JsonSerializer.Serialize(payload));
                 if (File.Exists(finalPath))
                     File.Replace(tempPath, finalPath, null);
                 else
