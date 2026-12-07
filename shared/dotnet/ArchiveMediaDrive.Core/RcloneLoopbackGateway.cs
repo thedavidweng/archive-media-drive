@@ -64,42 +64,29 @@ public sealed class RcloneProcess : IRcloneProcess
         };
         psi.Arguments = BuildArguments(args);
 
-        using var proc = Process.Start(psi)
-            ?? throw new RcloneProcessException($"failed to start rclone: {_rcloneBinary}");
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(_commandTimeout);
 
+        string stdout;
+        string stderr;
+        int exitCode;
         try
         {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            cts.CancelAfter(_commandTimeout);
-            var linkedToken = cts.Token;
-
-            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
-            var stderrTask = proc.StandardError.ReadToEndAsync();
-
-            while (!proc.HasExited)
-            {
-                linkedToken.ThrowIfCancellationRequested();
-                proc.WaitForExit(100);
-            }
-
-            var stdout = await stdoutTask;
-            var stderr = await stderrTask;
-
-            if (proc.ExitCode != 0)
-            {
-                var detail = stderr.Trim();
-                if (string.IsNullOrEmpty(detail)) detail = stdout.Trim();
-                throw new RcloneProcessException($"rclone exited with code {proc.ExitCode}: {detail}");
-            }
-
-            return stdout;
+            (stdout, stderr, exitCode) = await RcloneProcessRunner.RunAsync(psi, cts.Token);
         }
         catch (OperationCanceledException)
         {
-            try { proc.Kill(); } catch { }
-            proc.WaitForExit(5000);
             throw new RcloneProcessException($"rclone command timed out after {_commandTimeout.TotalSeconds}s: {command}");
         }
+
+        if (exitCode != 0)
+        {
+            var detail = stderr.Trim();
+            if (string.IsNullOrEmpty(detail)) detail = stdout.Trim();
+            throw new RcloneProcessException($"rclone exited with code {exitCode}: {detail}");
+        }
+
+        return stdout;
     }
 
     private static string BuildArguments(IList<string> args)
@@ -136,6 +123,7 @@ public sealed class RcloneLoopbackGateway : IRcloneGateway
     private const string RemotePrefix = "archive-media-drive-ia";
     private readonly RcloneEnvironment? _environment;
     private readonly IRcloneProcess? _process;
+    private IRcloneProcess? _cachedEnvironmentProcess;
     private readonly string? _user;
     private readonly string? _password;
 
@@ -185,7 +173,7 @@ public sealed class RcloneLoopbackGateway : IRcloneGateway
             throw new RcloneGatewayException(ex.Message, ex);
         }
 
-        var doc = JsonDocument.Parse(output);
+        using var doc = JsonDocument.Parse(output);
         if (!doc.RootElement.TryGetProperty("list", out var list))
             return Array.Empty<RawNode>();
 
@@ -233,7 +221,7 @@ public sealed class RcloneLoopbackGateway : IRcloneGateway
             throw new RcloneGatewayException(ex.Message, ex);
         }
 
-        var doc = JsonDocument.Parse(output);
+        using var doc = JsonDocument.Parse(output);
         string? link = null;
         if (doc.RootElement.TryGetProperty("url", out var urlEl)) link = urlEl.GetString();
         else if (doc.RootElement.TryGetProperty("link", out var linkEl)) link = linkEl.GetString();
@@ -259,7 +247,7 @@ public sealed class RcloneLoopbackGateway : IRcloneGateway
             throw new RcloneGatewayException(ex.Message, ex);
         }
 
-        var doc = JsonDocument.Parse(output);
+        using var doc = JsonDocument.Parse(output);
         return new RcloneProbe
         {
             Version = doc.RootElement.TryGetProperty("version", out var v) ? v.GetString() ?? "" : "",
@@ -273,9 +261,13 @@ public sealed class RcloneLoopbackGateway : IRcloneGateway
         if (_process is not null)
             return _process;
 
+        if (_cachedEnvironmentProcess is not null)
+            return _cachedEnvironmentProcess;
+
         var environment = _environment ?? throw new InvalidOperationException("no rclone process or environment configured");
         var exe = await environment.EnsureReadyAsync(cancellationToken);
-        return new RcloneProcess(exe, environment.ConfigPath, RemotePrefix, user: _user, password: _password);
+        _cachedEnvironmentProcess = new RcloneProcess(exe, environment.ConfigPath, RemotePrefix, user: _user, password: _password);
+        return _cachedEnvironmentProcess;
     }
 
     private static void ValidateIdentifier(string identifier)

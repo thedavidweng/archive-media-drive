@@ -27,6 +27,7 @@ public sealed class ManagedLibraryService : IDisposable
     private readonly string _libraryName;
     private bool _started;
     private bool _disposed;
+    private bool _configWritten;
 
     public string MountPoint => _supervisor.MountPoint;
     public bool IsRunning => _supervisor.IsRunning;
@@ -57,9 +58,12 @@ public sealed class ManagedLibraryService : IDisposable
         if (_started)
             return;
 
-        var hasSources = await UpdateSourcesAsync(_sources, cancellationToken);
-        if (!hasSources)
-            return;
+        if (!_configWritten)
+        {
+            var hasSources = await UpdateSourcesAsync(_sources, cancellationToken);
+            if (!hasSources)
+                return;
+        }
 
         await _supervisor.StartAsync(cancellationToken);
         _started = true;
@@ -71,7 +75,9 @@ public sealed class ManagedLibraryService : IDisposable
         _sources = sources;
 
         await _rcloneEnvironment.EnsureReadyAsync(cancellationToken);
-        return await _rcloneEnvironment.WriteCombineConfigAsync(_sources, _resolver, cancellationToken);
+        var written = await _rcloneEnvironment.WriteCombineConfigAsync(_sources, _resolver, cancellationToken);
+        _configWritten = true;
+        return written;
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)
