@@ -153,6 +153,7 @@ public sealed class ChannelMappingService
             {
                 while (true)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     var index = Interlocked.Increment(ref next);
                     if (index >= catalog.Count)
                         return;

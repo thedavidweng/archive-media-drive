@@ -96,12 +96,14 @@ public sealed class ArchiveMediaDriveController : ControllerBase
         var dataDir = DataDirectory;
         var sourcesTask = GetSourcesAsync(cancellationToken);
         var probeTask = TryProbeAsync(cancellationToken);
-        var cacheSizeTask = GetDirectorySizeAsync(dataDir, cancellationToken);
         var sources = await sourcesTask;
         var snapshotsTask = GetSourceSummariesAsync(sources, cancellationToken);
-        await Task.WhenAll(probeTask, cacheSizeTask, snapshotsTask);
+        // The probe may install the rclone runtime under dataDir, so measure the
+        // directory only after it finishes.
+        var probe = await probeTask;
+        var cacheSizeTask = GetDirectorySizeAsync(dataDir, cancellationToken);
+        await Task.WhenAll(cacheSizeTask, snapshotsTask);
         var snapshots = snapshotsTask.Result;
-        var probe = probeTask.Result;
         var receipt = TryReadReceipt();
 
         var lastRefresh = snapshots.Count == 0 ? null : snapshots.Max(s => (DateTimeOffset?)s.LastAttempt);
@@ -186,9 +188,20 @@ public sealed class ArchiveMediaDriveController : ControllerBase
             if (!Directory.Exists(path))
                 return 0L;
 
-            return Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories)
+            var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
+            return Directory.EnumerateFiles(path, "*", options)
                 .AsParallel()
-                .Sum(f => new FileInfo(f).Length);
+                .Sum(f =>
+                {
+                    try
+                    {
+                        return new FileInfo(f).Length;
+                    }
+                    catch (IOException)
+                    {
+                        return 0L; // removed while scanning
+                    }
+                });
         }, cancellationToken);
     }
 
