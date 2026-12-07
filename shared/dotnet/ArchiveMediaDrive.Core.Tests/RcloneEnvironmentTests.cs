@@ -395,4 +395,52 @@ public sealed class RcloneEnvironmentTests
             return null;
         }
     }
+
+    private sealed class CountingMountFactory : IMountProcessFactory
+    {
+        public int Created;
+
+        public IMountProcess Create(string binary, string[] args, string mountPoint)
+        {
+            Created++;
+            return new NoopMountProcess();
+        }
+
+        private sealed class NoopMountProcess : IMountProcess
+        {
+            public bool IsRunning { get; private set; }
+            public event EventHandler? Exited { add { } remove { } }
+            public event EventHandler<string>? ErrorDataReceived { add { } remove { } }
+            public void Start() => IsRunning = true;
+            public void Stop() => IsRunning = false;
+        }
+    }
+
+    [Fact]
+    public async Task ManagedLibrary_StartAsync_does_not_start_after_update_without_sources()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "amd-env-" + Guid.NewGuid().ToString("N"));
+        var rclone = CreateFakeRclone();
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            var env = new RcloneEnvironment(new FakeRuntimeManager(rclone), tmp);
+            var factory = new CountingMountFactory();
+            using var library = new ManagedLibraryService(
+                factory, env, Array.Empty<SourceDefinition>(), new FakeResolver(_ => Array.Empty<string>()),
+                Path.Combine(tmp, "mnt"), "Archive");
+
+            var hasConfig = await library.UpdateSourcesAsync(Array.Empty<SourceDefinition>(), CancellationToken.None);
+            await library.StartAsync(CancellationToken.None);
+
+            Assert.False(hasConfig);
+            Assert.Equal(0, factory.Created);
+            Assert.False(library.IsRunning);
+        }
+        finally
+        {
+            Directory.Delete(tmp, true);
+            File.Delete(rclone);
+        }
+    }
 }

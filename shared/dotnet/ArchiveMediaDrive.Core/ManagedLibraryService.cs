@@ -58,9 +58,15 @@ public sealed class ManagedLibraryService : IDisposable
         if (_started)
             return;
 
-        if (!_configWritten)
+        // Skip the rewrite only when the immediately preceding UpdateSourcesAsync
+        // produced a valid config; the flag is consumed so a later start (after a
+        // stop, rollback or failed write) always rewrites and re-checks sources.
+        var configReady = _configWritten;
+        _configWritten = false;
+        if (!configReady)
         {
             var hasSources = await UpdateSourcesAsync(_sources, cancellationToken);
+            _configWritten = false;
             if (!hasSources)
                 return;
         }
@@ -75,8 +81,9 @@ public sealed class ManagedLibraryService : IDisposable
         _sources = sources;
 
         await _rcloneEnvironment.EnsureReadyAsync(cancellationToken);
+        _configWritten = false;
         var written = await _rcloneEnvironment.WriteCombineConfigAsync(_sources, _resolver, cancellationToken);
-        _configWritten = true;
+        _configWritten = written;
         return written;
     }
 
