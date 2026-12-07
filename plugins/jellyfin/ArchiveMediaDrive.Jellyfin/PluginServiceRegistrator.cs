@@ -1,4 +1,3 @@
-using System.Text.Json;
 using ArchiveMediaDrive.Core;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller;
@@ -130,32 +129,5 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
     }
 
     private static IReadOnlyList<SourceDefinition> LoadSources(string sourcesJson)
-    {
-        if (string.IsNullOrEmpty(sourcesJson))
-            return Array.Empty<SourceDefinition>();
-
-        try
-        {
-            var doc = JsonDocument.Parse(sourcesJson);
-            var sources = new List<SourceDefinition>();
-            foreach (var element in doc.RootElement.EnumerateArray())
-            {
-                var kind = element.GetProperty("kind").GetString()!;
-                sources.Add(new SourceDefinition
-                {
-                    Id = element.GetProperty("id").GetString()!,
-                    Name = element.GetProperty("name").GetString()!,
-                    Kind = (SourceKind)Enum.Parse(typeof(SourceKind), kind, true),
-                    Value = element.GetProperty("value").GetString()!,
-                    Enabled = element.GetProperty("enabled").GetBoolean(),
-                    RefreshMinutes = element.GetProperty("refreshMinutes").GetInt32(),
-                });
-            }
-            return sources;
-        }
-        catch
-        {
-            return Array.Empty<SourceDefinition>();
-        }
-    }
+        => SourceConfigurationParser.Parse(sourcesJson);
 }
