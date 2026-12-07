@@ -38,16 +38,16 @@ public sealed class ChannelService
                     throw new InvalidOperationException($"Internet Archive source could not be loaded: {page.Warning}");
             }
 
-            var all = page.Items
-                .Where(i => i.Kind != ChannelItemKind.NonPlayable)
+            var playable = page.Items.Where(i => i.Kind != ChannelItemKind.NonPlayable).ToList();
+            var start = query.StartIndex ?? 0;
+            var limit = query.Limit is > 0 ? query.Limit.Value : playable.Count;
+            var items = playable
+                .Skip(start)
+                .Take(limit)
                 .Select(MapToChannelItemInfo)
                 .ToList();
 
-            var start = query.StartIndex ?? 0;
-            var limit = query.Limit is > 0 ? query.Limit.Value : all.Count;
-            var items = all.Skip(start).Take(limit).ToList();
-
-            return new ChannelItemResult { Items = items, TotalRecordCount = all.Count };
+            return new ChannelItemResult { Items = items, TotalRecordCount = playable.Count };
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

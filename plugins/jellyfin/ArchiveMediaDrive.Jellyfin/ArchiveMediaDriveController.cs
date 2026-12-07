@@ -69,30 +69,7 @@ public sealed class ArchiveMediaDriveController : ControllerBase
     }
 
     private static IReadOnlyList<SourceDefinition> LoadSources(string sourcesJson)
-    {
-        if (string.IsNullOrWhiteSpace(sourcesJson))
-            return Array.Empty<SourceDefinition>();
-
-        try
-        {
-            var doc = JsonDocument.Parse(sourcesJson);
-            return doc.RootElement.EnumerateArray()
-                .Select(element => new SourceDefinition
-                {
-                    Id = element.GetProperty("id").GetString()!,
-                    Name = element.GetProperty("name").GetString()!,
-                    Kind = (SourceKind)Enum.Parse(typeof(SourceKind), element.GetProperty("kind").GetString()!, true),
-                    Value = element.GetProperty("value").GetString()!,
-                    Enabled = element.GetProperty("enabled").GetBoolean(),
-                    RefreshMinutes = element.GetProperty("refreshMinutes").GetInt32(),
-                })
-                .ToList();
-        }
-        catch
-        {
-            return Array.Empty<SourceDefinition>();
-        }
-    }
+        => SourceConfigurationParser.Parse(sourcesJson);
 
     private async Task<object> BuildStatusAsync(CancellationToken cancellationToken)
     {
@@ -116,32 +93,18 @@ public sealed class ArchiveMediaDriveController : ControllerBase
 
     private async Task<DiagnosticsPackageContext> BuildContextAsync(CancellationToken cancellationToken)
     {
-        var sources = await GetSourcesAsync(cancellationToken);
         var dataDir = DataDirectory;
-        var snapshots = await GetSourceSummariesAsync(sources, cancellationToken);
-
-        RcloneProbe? probe = null;
-        try
-        {
-            probe = await _rcloneGateway.ProbeAsync(cancellationToken);
-        }
-        catch
-        {
-        }
-
-        RcloneReceipt? receipt = null;
-        try
-        {
-            var receiptPath = _rcloneEnvironment.RuntimeManager.ReceiptPath;
-            if (System.IO.File.Exists(receiptPath))
-            {
-                var json = System.IO.File.ReadAllText(receiptPath);
-                receipt = JsonSerializer.Deserialize<RcloneReceipt>(json, ArchiveMediaDriveJson.Options);
-            }
-        }
-        catch
-        {
-        }
+        var sourcesTask = GetSourcesAsync(cancellationToken);
+        var probeTask = TryProbeAsync(cancellationToken);
+        var sources = await sourcesTask;
+        var snapshotsTask = GetSourceSummariesAsync(sources, cancellationToken);
+        // The probe may install the rclone runtime under dataDir, so measure the
+        // directory only after it finishes.
+        var probe = await probeTask;
+        var cacheSizeTask = GetDirectorySizeAsync(dataDir, cancellationToken);
+        await Task.WhenAll(cacheSizeTask, snapshotsTask);
+        var snapshots = snapshotsTask.Result;
+        var receipt = TryReadReceipt();
 
         var lastRefresh = snapshots.Count == 0 ? null : snapshots.Max(s => (DateTimeOffset?)s.LastAttempt);
         var lastError = snapshots
@@ -156,7 +119,7 @@ public sealed class ArchiveMediaDriveController : ControllerBase
             Probe = probe,
             MountRunning = _managedLibrary?.IsRunning ?? false,
             MountPath = _managedLibrary?.MountPoint ?? Path.Combine(dataDir, "mount"),
-            CacheUsageBytes = await GetDirectorySizeAsync(dataDir, cancellationToken),
+            CacheUsageBytes = cacheSizeTask.Result,
             LastRefresh = lastRefresh,
             SourceCount = sources.Count,
             ItemCount = snapshots.Sum(s => s.Count),
@@ -184,6 +147,34 @@ public sealed class ArchiveMediaDriveController : ControllerBase
         return results.Where(s => s is not null).Cast<SourceSnapshot>().ToList();
     }
 
+    private async Task<RcloneProbe?> TryProbeAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _rcloneGateway.ProbeAsync(cancellationToken);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private RcloneReceipt? TryReadReceipt()
+    {
+        try
+        {
+            var receiptPath = _rcloneEnvironment.RuntimeManager.ReceiptPath;
+            if (!System.IO.File.Exists(receiptPath))
+                return null;
+            var json = System.IO.File.ReadAllText(receiptPath);
+            return JsonSerializer.Deserialize<RcloneReceipt>(json, ArchiveMediaDriveJson.Options);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static string GetPluginVersion()
     {
         var version = typeof(Plugin).Assembly.GetName().Version;
@@ -197,9 +188,20 @@ public sealed class ArchiveMediaDriveController : ControllerBase
             if (!Directory.Exists(path))
                 return 0L;
 
-            return Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories)
+            var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
+            return Directory.EnumerateFiles(path, "*", options)
                 .AsParallel()
-                .Sum(f => new FileInfo(f).Length);
+                .Sum(f =>
+                {
+                    try
+                    {
+                        return new FileInfo(f).Length;
+                    }
+                    catch (IOException)
+                    {
+                        return 0L; // removed while scanning
+                    }
+                });
         }, cancellationToken);
     }
 
