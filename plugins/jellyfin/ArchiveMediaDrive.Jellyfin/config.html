@@ -13,9 +13,10 @@
                     <p>Configure Internet Archive sources for Jellyfin.</p>
 
                     <div class="inputContainer">
-                        <label for="SourcesJson">Sources JSON</label>
+                        <label for="SourcesJson">Sources</label>
                         <textarea id="SourcesJson" name="SourcesJson" rows="12" class="emu-textbox" placeholder='[{"id":"prelinger","name":"Prelinger","kind":"collection","value":"prelinger","enabled":true,"refreshMinutes":720}]'></textarea>
-                        <div class="fieldDescription">JSON array of source definitions. Each source has id, name, kind (item/collection/favorites/search), value, enabled, refreshMinutes.</div>
+                        <div class="fieldDescription">Enter one entry for each source, as a JSON list. Each entry needs an <code>id</code> (lowercase letters, numbers and dashes), a <code>name</code>, a <code>kind</code> and a <code>value</code>. The kind tells what the value is: <code>item</code> (an item identifier), <code>collection</code> (a collection identifier), <code>favorites</code> (an Internet Archive username) or <code>search</code> (search terms). Optional: <code>refreshMinutes</code> sets how often to refresh the source (1 to 10080, default 360), and <code>"enabled": false</code> hides the source.</div>
+                        <div class="fieldDescription">Example: <code>[{"id":"prelinger","name":"Prelinger","kind":"collection","value":"prelinger","refreshMinutes":720}]</code></div>
                     </div>
 
                     <div class="checkboxContainer checkboxContainer-withDescription">
@@ -61,17 +62,13 @@
 
                 <div class="amdStatusSection" style="margin-top: 2em;">
                     <h3>Status</h3>
-                    <div class="statusField"><strong>Plugin version:</strong> <span id="PluginVersion">-</span></div>
-                    <div class="statusField"><strong>Host version:</strong> <span id="HostVersion">-</span></div>
-                    <div class="statusField"><strong>Runtime status:</strong> <span id="RuntimeStatus">-</span></div>
-                    <div class="statusField"><strong>rclone version:</strong> <span id="RcloneVersion">-</span></div>
-                    <div class="statusField"><strong>rclone hash:</strong> <span id="RcloneHash">-</span></div>
                     <div class="statusField"><strong>Mount status:</strong> <span id="MountStatus">-</span></div>
+                    <div class="statusField"><strong>Mount tool:</strong> <span id="RuntimeStatus">-</span></div>
                     <div class="statusField"><strong>Mount path:</strong> <span id="MountPath">-</span></div>
                     <div class="statusField"><strong>Cache usage:</strong> <span id="CacheUsage">-</span></div>
                     <div class="statusField"><strong>Last refresh:</strong> <span id="LastRefresh">-</span></div>
-                    <div class="statusField"><strong>Source count:</strong> <span id="SourceCount">-</span></div>
-                    <div class="statusField"><strong>Item count:</strong> <span id="ItemCount">-</span></div>
+                    <div class="statusField"><strong>Sources:</strong> <span id="SourceCount">-</span></div>
+                    <div class="statusField"><strong>Items:</strong> <span id="ItemCount">-</span></div>
                     <div class="statusField"><strong>Last error:</strong> <span id="LastError">-</span></div>
 
                     <button id="DownloadDiagnostics" type="button" is="emby-button" class="raised button-submit block">
@@ -86,12 +83,8 @@
 
                 function loadStatus() {
                     ApiClient.getJSON(ApiClient.getUrl('ArchiveMediaDrive/status')).then(function (status) {
-                        document.getElementById('PluginVersion').textContent = status.version || '-';
-                        document.getElementById('HostVersion').textContent = status.hostVersion || '-';
-                        document.getElementById('RuntimeStatus').textContent = status.runtimeStatus || '-';
-                        document.getElementById('RcloneVersion').textContent = status.rcloneVersion || '-';
-                        document.getElementById('RcloneHash').textContent = status.rcloneHash || '-';
-                        document.getElementById('MountStatus').textContent = status.mountStatus || '-';
+                        document.getElementById('MountStatus').textContent = { running: 'Mounted', stopped: 'Not mounted' }[status.mountStatus] || status.mountStatus || '-';
+                        document.getElementById('RuntimeStatus').textContent = { ok: 'Installed', 'not available': 'Missing' }[status.runtimeStatus] || status.runtimeStatus || '-';
                         document.getElementById('MountPath').textContent = status.mountPath || '-';
                         document.getElementById('CacheUsage').textContent = status.cacheUsage ? (status.cacheUsage / 1024 / 1024).toFixed(2) + ' MB' : '-';
                         document.getElementById('LastRefresh').textContent = status.lastRefresh ? new Date(status.lastRefresh).toLocaleString() : '-';
