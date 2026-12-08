@@ -15,8 +15,8 @@
                     <div class="inputContainer">
                         <label for="SourcesJson">Sources</label>
                         <textarea id="SourcesJson" name="SourcesJson" rows="12" class="emu-textbox" placeholder='[{"id":"prelinger","name":"Prelinger","kind":"collection","value":"prelinger","enabled":true,"refreshMinutes":720}]'></textarea>
-                        <div class="fieldDescription">Enter one entry for each source, as a JSON list. Each entry needs an <code>id</code> (lowercase letters, numbers and dashes), a <code>name</code>, a <code>kind</code> and a <code>value</code>. The kind tells what the value is: <code>item</code> (an item identifier), <code>collection</code> (a collection identifier), <code>favorites</code> (an Internet Archive username) or <code>search</code> (search terms). Optional: <code>refreshMinutes</code> sets how often to refresh the source (1 to 10080, default 360), and <code>"enabled": false</code> hides the source.</div>
-                        <div class="fieldDescription">Example: <code>[{"id":"prelinger","name":"Prelinger","kind":"collection","value":"prelinger","refreshMinutes":720}]</code></div>
+                        <div class="fieldDescription">Enter one entry for each source, as a JSON list. Each entry needs an <code>id</code> (lowercase letters, numbers and dashes), a <code>name</code>, a <code>kind</code>, a <code>value</code>, <code>enabled</code> and <code>refreshMinutes</code>. The kind tells what the value is: <code>item</code> (an item identifier), <code>collection</code> (a collection identifier), <code>favorites</code> (an Internet Archive username) or <code>search</code> (search terms). Set <code>enabled</code> to <code>true</code>, or <code>false</code> to hide the source. <code>refreshMinutes</code> sets how often to refresh the source, in minutes (1 to 10080). If any entry is missing a field, no sources are loaded.</div>
+                        <div class="fieldDescription">Example: <code>[{"id":"prelinger","name":"Prelinger","kind":"collection","value":"prelinger","enabled":true,"refreshMinutes":720}]</code></div>
                     </div>
 
                     <div class="checkboxContainer checkboxContainer-withDescription">
@@ -84,7 +84,7 @@
                 function loadStatus() {
                     ApiClient.getJSON(ApiClient.getUrl('ArchiveMediaDrive/status')).then(function (status) {
                         document.getElementById('MountStatus').textContent = { running: 'Mounted', stopped: 'Not mounted' }[status.mountStatus] || status.mountStatus || '-';
-                        document.getElementById('RuntimeStatus').textContent = { ok: 'Installed', 'not available': 'Missing' }[status.runtimeStatus] || status.runtimeStatus || '-';
+                        document.getElementById('RuntimeStatus').textContent = { ok: 'Installed', 'not available': 'Unavailable' }[status.runtimeStatus] || status.runtimeStatus || '-';
                         document.getElementById('MountPath').textContent = status.mountPath || '-';
                         document.getElementById('CacheUsage').textContent = status.cacheUsage ? (status.cacheUsage / 1024 / 1024).toFixed(2) + ' MB' : '-';
                         document.getElementById('LastRefresh').textContent = status.lastRefresh ? new Date(status.lastRefresh).toLocaleString() : '-';

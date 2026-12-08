@@ -4,7 +4,7 @@ define(["emby-button"], function () {
             var url = ApiClient.getUrl("/ArchiveMediaDrive/Status");
             ApiClient.getJSON(url).then(function (status) {
                 view.querySelector("#MountStatus").textContent = { running: "Mounted", stopped: "Not mounted" }[status.mountStatus] || status.mountStatus || "-";
-                view.querySelector("#RuntimeStatus").textContent = { ok: "Installed", "not available": "Missing" }[status.runtimeStatus] || status.runtimeStatus || "-";
+                view.querySelector("#RuntimeStatus").textContent = { ok: "Installed", "not available": "Unavailable" }[status.runtimeStatus] || status.runtimeStatus || "-";
                 view.querySelector("#MountPath").textContent = status.mountPath || "-";
                 view.querySelector("#CacheUsage").textContent = status.cacheUsage ? (status.cacheUsage / 1024 / 1024).toFixed(2) + " MB" : "-";
                 view.querySelector("#LastRefresh").textContent = status.lastRefresh ? new Date(status.lastRefresh).toLocaleString() : "-";
