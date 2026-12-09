@@ -155,6 +155,9 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
 
+      - name: Generate SHA-256 checksums
+        run: python3 tools/release/generate_checksums.py
+
       - name: Upload dist artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -194,8 +197,9 @@ jobs:
           name: kodi-repo-${{ github.ref_name }}
           path: kodi-repo/
 
-      - name: Generate SHA-256 checksums
-        run: python3 tools/release/generate_checksums.py
+      - name: Verify downloaded release artifacts
+        working-directory: dist
+        run: sha256sum --check --strict sha256sums.txt
 
       - name: Attest release artifacts
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -222,6 +226,16 @@ jobs:
           git add -A
           git commit -m "Publish Kodi repository for ${GITHUB_REF_NAME}"
           git push --force origin kodi-repo
+
+      - name: Verify the public Jellyfin ZIP before advertising it
+        if: needs.build.outputs.platform == 'jellyfin'
+        run: |
+          asset="ArchiveMediaDrive.Jellyfin-${GITHUB_REF_NAME}.zip"
+          manifest="dist/ArchiveMediaDrive.Jellyfin-${GITHUB_REF_NAME}.manifest.json"
+          url="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[0]["versions"][0]["sourceUrl"])' "$manifest")"
+          curl --fail --silent --show-error --location --retry 4 --retry-all-errors --max-time 120 \
+            --proto '=https' --proto-redir '=https' --output "$RUNNER_TEMP/$asset" "$url"
+          cmp "dist/$asset" "$RUNNER_TEMP/$asset"
 
       - name: Publish Jellyfin repository branch
         if: needs.build.outputs.platform == 'jellyfin'

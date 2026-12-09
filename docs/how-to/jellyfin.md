@@ -10,10 +10,9 @@ Use this when you want Internet Archive sources on your Jellyfin server — as a
 
 ## Install
 
-1. Open the Jellyfin dashboard.
-2. Go to **Plugins → Repositories** and add the ArchiveMediaDrive repository manifest.
-3. Go to **Plugins → Catalog**, find **ArchiveMediaDrive**, and install it.
-4. Restart Jellyfin.
+Catalog installation is not available yet. The [source manifest](../../plugins/jellyfin/manifest.json) is a release template, not a repository URL to add to Jellyfin. It does not point to a downloadable ZIP.
+
+Before documenting Catalog installation, verify the generated catalog and ZIP without credentials, then install and restart on a clean compatible Jellyfin server. Only advertise the catalog URL after both checks pass.
 
 On first use, the plugin downloads a pinned official rclone build, verifies its checksum, and stores it in the plugin data folder. You do not install rclone yourself.
 

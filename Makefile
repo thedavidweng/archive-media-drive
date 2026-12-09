@@ -18,6 +18,7 @@ test-dotnet:
 
 test-python:
 	cd tools/reference-cli && python3 -m unittest discover -s tests -v
+	python3 -m unittest discover -s tools/release/tests -v
 
 test-kodi:
 	cd plugins/kodi && python3 -m unittest discover -s tests -v
