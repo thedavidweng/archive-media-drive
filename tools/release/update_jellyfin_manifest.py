@@ -28,7 +28,6 @@ def build_manifest(tag: str, zip_path: Path, manifest_path: Path, out_path: Path
     if not zipfile.is_zipfile(zip_path):
         raise ValueError("Jellyfin package must be a readable ZIP")
 
-    # Jellyfin's catalog installer expects bare MD5 hex; release integrity uses separate SHA-256 sums.
     entry["checksum"] = hashlib.md5(zip_path.read_bytes(), usedforsecurity=False).hexdigest()
     entry["timestamp"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     entry["sourceUrl"] = (
