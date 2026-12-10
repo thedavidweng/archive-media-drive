@@ -80,12 +80,7 @@ python plugins/kodi/package_release.py
 
 ### Jellyfin
 
-1. Add the ArchiveMediaDrive plugin-repository manifest in the Jellyfin dashboard.
-2. Install **ArchiveMediaDrive** from the Catalog and restart Jellyfin.
-3. Configure sources under the plugin page.
-4. Use Channel mode by default. Enable Managed Library mode only when a standard Jellyfin library is required.
-
-The plugin downloads and verifies its pinned official rclone runtime automatically. Managed Library mode performs prerequisite checks for FUSE or WinFsp.
+Catalog installation is not available yet. The [Jellyfin guide](docs/how-to/jellyfin.md#install) distinguishes the source template from a published repository.
 
 ### Emby
 
