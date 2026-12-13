@@ -61,8 +61,26 @@ def _suggest_id(name: str) -> str:
     return normalized[:64]
 
 
+_KINDS = ["item", "collection", "favorites", "search"]
+_KIND_LABELS = ["Single item", "Collection", "User's favorites", "Search"]
+_VALUE_PROMPTS = {
+    "item": "Item identifier or URL",
+    "collection": "Collection identifier or URL",
+    "favorites": "Internet Archive username",
+    "search": "Search terms",
+}
+
+
 def _notify(xbmcgui, message: str) -> None:
     xbmcgui.Dialog().notification("ArchiveMediaDrive", message)
+
+
+def _log_error(message: str) -> None:
+    try:
+        import xbmc
+    except ImportError:
+        return
+    xbmc.log(f"ArchiveMediaDrive: {message}", xbmc.LOGERROR)
 
 
 def _resolve_source(addon, ia_client, source: dict, xbmcgui, force: bool = False) -> dict:
@@ -388,11 +406,10 @@ def _add_source(addon, xbmcgui) -> None:
     source_id = dialog.input("Source ID", suggested)
     if not source_id:
         return
-    kinds = ["item", "collection", "favorites", "search"]
-    kind_idx = dialog.select("Source kind", kinds)
+    kind_idx = dialog.select("Source type", _KIND_LABELS)
     if kind_idx < 0:
         return
-    value = dialog.input("Source value")
+    value = dialog.input(_VALUE_PROMPTS[_KINDS[kind_idx]])
     if not value:
         return
     refresh = dialog.input("Refresh interval (minutes)", "360")
@@ -402,7 +419,7 @@ def _add_source(addon, xbmcgui) -> None:
         _notify(xbmcgui, "Refresh interval must be a number")
         return
     try:
-        source = Source(id=source_id, name=name, kind=kinds[kind_idx], value=value, refresh_minutes=refresh)
+        source = Source(id=source_id, name=name, kind=_KINDS[kind_idx], value=value, refresh_minutes=refresh)
     except SourceError as exc:
         _notify(xbmcgui, str(exc))
         return
@@ -422,7 +439,7 @@ def _edit_source(addon, xbmcgui, params) -> None:
         _notify(xbmcgui, "Source not found")
         return
     if len(matches) > 1:
-        _notify(xbmcgui, "Duplicate source ID; resolve it in sources.json")
+        _notify(xbmcgui, "Two sources have the same ID. Edit sources.json to fix this.")
         return
     source = matches[0]
 
@@ -430,12 +447,11 @@ def _edit_source(addon, xbmcgui, params) -> None:
     name = dialog.input("Source name", source.get("name", ""))
     if not name:
         return
-    kinds = ["item", "collection", "favorites", "search"]
     current_kind = source.get("kind", "item")
-    kind_idx = dialog.select("Source kind", kinds, preselect=kinds.index(current_kind))
+    kind_idx = dialog.select("Source type", _KIND_LABELS, preselect=_KINDS.index(current_kind))
     if kind_idx < 0:
         return
-    value = dialog.input("Source value", source.get("value", ""))
+    value = dialog.input(_VALUE_PROMPTS[_KINDS[kind_idx]], source.get("value", ""))
     if not value:
         return
     refresh = dialog.input(
@@ -453,7 +469,7 @@ def _edit_source(addon, xbmcgui, params) -> None:
         new = Source(
             id=source_id,
             name=name,
-            kind=kinds[kind_idx],
+            kind=_KINDS[kind_idx],
             value=value,
             enabled=enabled,
             refresh_minutes=refresh,
@@ -475,7 +491,7 @@ def _delete_source(addon, xbmcgui, params) -> None:
     if not matches:
         return
     if len(matches) > 1:
-        _notify(xbmcgui, "Duplicate source ID; resolve it in sources.json")
+        _notify(xbmcgui, "Two sources have the same ID. Edit sources.json to fix this.")
         return
     source = matches[0]
     if not xbmcgui.Dialog().yesno("ArchiveMediaDrive", f"Delete {source.get('name')}?"):
@@ -501,7 +517,8 @@ def _test_source(addon, xbmcgui, ia_client, params) -> None:
             count = sum(1 for _ in ia_client.search(query))
             _notify(xbmcgui, f"{count} results")
     except Exception as exc:
-        _notify(xbmcgui, f"Test failed: {exc}")
+        _log_error(f"test of source {source_id} failed: {exc!r}")
+        _notify(xbmcgui, f"Could not load {source.get('name')}. See the Kodi log for details.")
 
 
 def _refresh_source(addon, xbmcgui, ia_client, params) -> None:
@@ -517,7 +534,8 @@ def _refresh_source(addon, xbmcgui, ia_client, params) -> None:
             count = len(data.get("results", []))
         _notify(xbmcgui, f"Refreshed {source.get('name')}: {count}")
     except Exception as exc:
-        _notify(xbmcgui, f"Refresh failed: {exc}")
+        _log_error(f"refresh of source {source_id} failed: {exc!r}")
+        _notify(xbmcgui, f"Could not refresh {source.get('name')}. See the Kodi log for details.")
 
 
 def run() -> None:

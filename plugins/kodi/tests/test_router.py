@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlparse
 import xbmcstub
 
 from resources.lib.amd.cache import clear_cache, load_cache, save_cache
-from resources.lib.amd.router import _add_source, _delete_source, _edit_source, _resolve_source, _source_menu, build_plugin_url, run_with_handles
+from resources.lib.amd.router import _add_source, _delete_source, _edit_source, _refresh_source, _resolve_source, _source_menu, _test_source, build_plugin_url, run_with_handles
 from resources.lib.amd.settings import load_sources, save_sources
 from resources.lib.amd.source import SourceError
 
@@ -85,7 +85,7 @@ class RouterTests(unittest.TestCase):
         dialog.select.side_effect = [0, 0]
         dialog.input.side_effect = lambda heading, defaultt="": {
             "Source name": "Test",
-            "Source value": "opensource",
+            "Item identifier or URL": "opensource",
         }.get(heading, defaultt)
 
         self._run("settings")
@@ -98,7 +98,7 @@ class RouterTests(unittest.TestCase):
         dialog.input.assert_has_calls([
             call("Source name"),
             call("Source ID", "test"),
-            call("Source value"),
+            call("Item identifier or URL"),
             call("Refresh interval (minutes)", "360"),
         ])
 
@@ -120,7 +120,7 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(saved[0]["refreshMinutes"], 360)
         dialog.input.assert_has_calls([
             call("Source name", "Test"),
-            call("Source value", "opensource"),
+            call("Item identifier or URL", "opensource"),
             call("Refresh interval (minutes)", "360"),
         ])
 
@@ -283,6 +283,15 @@ class SourceMutationTests(unittest.TestCase):
         self.assertEqual(load_sources(self.addon), sources)
         self.assertIsNotNone(load_cache(self.addon, "test", 360))
         self.gui.Dialog.return_value.yesno.assert_not_called()
+
+    def test_failed_test_and_refresh_show_a_plain_message(self) -> None:
+        client = MagicMock()
+        client.get_item.side_effect = OSError("connection reset")
+        dialog = self.gui.Dialog.return_value
+        _test_source(self.addon, self.gui, client, {"source_id": "test"})
+        dialog.notification.assert_called_with("ArchiveMediaDrive", "Could not load Test. See the Kodi log for details.")
+        _refresh_source(self.addon, self.gui, client, {"source_id": "test"})
+        dialog.notification.assert_called_with("ArchiveMediaDrive", "Could not refresh Test. See the Kodi log for details.")
 
     def test_cache_rejects_invalid_source_id(self) -> None:
         with self.assertRaises(SourceError):
