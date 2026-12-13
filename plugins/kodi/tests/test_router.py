@@ -9,8 +9,9 @@ from urllib.parse import parse_qs, urlparse
 
 import xbmcstub
 
-from resources.lib.amd.cache import clear_cache, load_cache, save_cache
+from resources.lib.amd.cache import clear_cache, load_cache, load_item_cache, save_cache, save_item_cache
 from resources.lib.amd.router import _add_source, _delete_source, _edit_source, _refresh_source, _resolve_source, _source_menu, _test_source, build_plugin_url, run_with_handles
+from resources.lib.amd.catalog import _get_item_files
 from resources.lib.amd.settings import load_sources, save_sources
 from resources.lib.amd.source import SourceError
 
@@ -30,7 +31,7 @@ class RouterTests(unittest.TestCase):
         self._xbmcgui.Dialog.return_value.yesno.return_value = False
         self._xbmcgui.DialogProgress.return_value.iscanceled.return_value = False
 
-    def _run(self, route: str, extra_params: dict | None = None, sources=None, ia_items=None) -> None:
+    def _run(self, route: str, extra_params: dict | None = None, sources=None, ia_items=None, profile: str | None = None) -> str:
         params = {"route": route}
         if extra_params:
             params.update(extra_params)
@@ -38,13 +39,15 @@ class RouterTests(unittest.TestCase):
         handle = 0
         argv = ["plugin://plugin.video.archivemediadrive/", str(handle), f"?{query}"]
 
-        tmpdir = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, tmpdir)
+        tmpdir = profile or tempfile.mkdtemp()
+        if profile is None:
+            self.addCleanup(shutil.rmtree, tmpdir)
 
         addon = MagicMock()
         addon.getSettingString.return_value = json.dumps(sources or [])
         addon.getAddonInfo.return_value = tmpdir
         self._xbmcaddon.Addon.return_value = addon
+        self._addon = addon
 
         list_items = []
 
@@ -64,6 +67,7 @@ class RouterTests(unittest.TestCase):
             run_with_handles(argv, ia_client=_make_ia_client(ia_items or {}))
 
         self._list_items = list_items
+        return tmpdir
 
     def test_root_lists_configured_sources_as_folders(self) -> None:
         sources = [
@@ -141,6 +145,24 @@ class RouterTests(unittest.TestCase):
             parsed = urlparse(url)
             qs = parse_qs(parsed.query)
             self.assertEqual(qs["route"], ["item"])
+
+    def test_single_item_source_route_uses_per_item_cache(self) -> None:
+        sources = [{"id": "test", "name": "Test", "kind": "item", "value": "item-one"}]
+        ia_items = {"item:item-one": [{"name": "seed.mp4", "size": 10, "format": "MPEG4"}]}
+        profile = self._run("source", extra_params={"source_id": "test"}, sources=sources, ia_items=ia_items)
+        save_cache(self._addon, "test", {
+            "resolvedAt": time.time(),
+            "source": sources[0],
+            "results": [{"identifier": "item-one", "title": "Test"}],
+            "items": {"item-one": [{"name": "stale.mp4", "size": 10, "format": "MPEG4"}]},
+        })
+        save_item_cache(self._addon, "test", "item-one", [{"name": "fresh.mp4", "size": 10, "format": "MPEG4"}])
+
+        self._run("source", extra_params={"source_id": "test"}, sources=sources, profile=profile)
+
+        labels = [c.args[2].label for c in self._xbmcplugin.addDirectoryItem.call_args_list]
+        self.assertIn("fresh.mp4", labels)
+        self.assertNotIn("stale.mp4", labels)
 
     def test_item_route_preserves_non_playable_files(self) -> None:
         ia_items = {
@@ -223,7 +245,7 @@ class BuildPluginUrlTests(unittest.TestCase):
 class SourceMenuTests(unittest.TestCase):
     def test_actions_receive_the_selected_source_id(self) -> None:
         for index, name in enumerate(("_edit_source", "_delete_source", "_test_source", "_refresh_source")):
-            with self.subTest(action=name), patch(f"resources.lib.amd.router.{name}") as action:
+            with self.subTest(action=name), patch(f"resources.lib.amd.source_dialogs.{name}") as action:
                 addon, gui, client = MagicMock(), MagicMock(), MagicMock()
                 gui.Dialog.return_value.select.return_value = index
                 _source_menu(addon, gui, {"id": "test", "name": "Test"}, client)
@@ -261,6 +283,13 @@ class SourceMutationTests(unittest.TestCase):
         result = _resolve_source(self.addon, client, load_sources(self.addon)[0], self.gui)
         self.assertEqual(result["items"]["new"][0]["name"], "new.mp4")
 
+    def test_item_source_cache_does_not_store_file_list(self) -> None:
+        client = _make_ia_client({"item:old": [{"name": "old.mp4"}]})
+        result = _resolve_source(self.addon, client, self.source, self.gui, force=True)
+        self.assertEqual(result["items"]["old"][0]["name"], "old.mp4")
+        cached = load_cache(self.addon, "test", 360)
+        self.assertEqual(cached["items"], {})
+
     def test_delete_invalidates_cache_before_id_is_reused(self) -> None:
         self.gui.Dialog.return_value.yesno.return_value = True
         _delete_source(self.addon, self.gui, {"source_id": "test"})
@@ -292,6 +321,37 @@ class SourceMutationTests(unittest.TestCase):
         dialog.notification.assert_called_with("ArchiveMediaDrive", "Could not load Test. See the Kodi log for details.")
         _refresh_source(self.addon, self.gui, client, {"source_id": "test"})
         dialog.notification.assert_called_with("ArchiveMediaDrive", "Could not refresh Test. See the Kodi log for details.")
+
+    def test_item_cache_round_trip_and_clear_removes_item_directory(self) -> None:
+        files = [{"name": "movie.mp4", "size": 10, "format": "MPEG4"}]
+        save_item_cache(self.addon, "test", "item-one", files)
+        self.assertEqual(load_item_cache(self.addon, "test", "item-one", 360), files)
+        clear_cache(self.addon, "test")
+        self.assertIsNone(load_cache(self.addon, "test", 360))
+        self.assertIsNone(load_item_cache(self.addon, "test", "item-one", 360))
+
+    def test_item_files_use_per_item_cache_without_reading_source_cache(self) -> None:
+        source = {"id": "test", "name": "Test", "kind": "collection", "value": "prelinger"}
+        save_sources(self.addon, [source])
+        files = [{"name": "movie.mp4", "size": 10, "format": "MPEG4"}]
+        save_item_cache(self.addon, "test", "item-one", files)
+        aggregate = Path(self.profile.name) / "cache" / "test.json"
+        aggregate.write_text("not json", encoding="utf-8")
+        client = _make_ia_client({})
+        cached = _get_item_files(self.addon, client, "item-one", "test")
+        self.assertEqual([f.name for f in cached], ["movie.mp4"])
+
+    def test_forced_collection_refresh_invalidates_item_caches(self) -> None:
+        source = {"id": "test", "name": "Test", "kind": "collection", "value": "prelinger"}
+        save_sources(self.addon, [source])
+        save_item_cache(self.addon, "test", "item-one", [{"name": "old.mp4", "size": 10, "format": "MPEG4"}])
+        client = _make_ia_client({"search:collection:prelinger": [("item-one", "Item One")]})
+        _resolve_source(self.addon, client, source, self.gui, force=True)
+        self.assertIsNone(load_item_cache(self.addon, "test", "item-one", 360))
+
+    def test_item_cache_rejects_invalid_identifier(self) -> None:
+        with self.assertRaises(SourceError):
+            save_item_cache(self.addon, "test", "../outside", [])
 
     def test_cache_rejects_invalid_source_id(self) -> None:
         with self.assertRaises(SourceError):
