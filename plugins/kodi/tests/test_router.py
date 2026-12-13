@@ -9,8 +9,9 @@ from urllib.parse import parse_qs, urlparse
 
 import xbmcstub
 
-from resources.lib.amd.cache import clear_cache, load_cache, save_cache
+from resources.lib.amd.cache import clear_cache, load_cache, load_item_cache, save_cache, save_item_cache
 from resources.lib.amd.router import _add_source, _delete_source, _edit_source, _refresh_source, _resolve_source, _source_menu, _test_source, build_plugin_url, run_with_handles
+from resources.lib.amd.catalog import _get_item_files
 from resources.lib.amd.settings import load_sources, save_sources
 from resources.lib.amd.source import SourceError
 
@@ -223,7 +224,7 @@ class BuildPluginUrlTests(unittest.TestCase):
 class SourceMenuTests(unittest.TestCase):
     def test_actions_receive_the_selected_source_id(self) -> None:
         for index, name in enumerate(("_edit_source", "_delete_source", "_test_source", "_refresh_source")):
-            with self.subTest(action=name), patch(f"resources.lib.amd.router.{name}") as action:
+            with self.subTest(action=name), patch(f"resources.lib.amd.source_dialogs.{name}") as action:
                 addon, gui, client = MagicMock(), MagicMock(), MagicMock()
                 gui.Dialog.return_value.select.return_value = index
                 _source_menu(addon, gui, {"id": "test", "name": "Test"}, client)
@@ -292,6 +293,29 @@ class SourceMutationTests(unittest.TestCase):
         dialog.notification.assert_called_with("ArchiveMediaDrive", "Could not load Test. See the Kodi log for details.")
         _refresh_source(self.addon, self.gui, client, {"source_id": "test"})
         dialog.notification.assert_called_with("ArchiveMediaDrive", "Could not refresh Test. See the Kodi log for details.")
+
+    def test_item_cache_round_trip_and_clear_removes_item_directory(self) -> None:
+        files = [{"name": "movie.mp4", "size": 10, "format": "MPEG4"}]
+        save_item_cache(self.addon, "test", "item-one", files)
+        self.assertEqual(load_item_cache(self.addon, "test", "item-one", 360), files)
+        clear_cache(self.addon, "test")
+        self.assertIsNone(load_cache(self.addon, "test", 360))
+        self.assertIsNone(load_item_cache(self.addon, "test", "item-one", 360))
+
+    def test_item_files_use_per_item_cache_without_reading_source_cache(self) -> None:
+        source = {"id": "test", "name": "Test", "kind": "collection", "value": "prelinger"}
+        save_sources(self.addon, [source])
+        files = [{"name": "movie.mp4", "size": 10, "format": "MPEG4"}]
+        save_item_cache(self.addon, "test", "item-one", files)
+        aggregate = Path(self.profile.name) / "cache" / "test.json"
+        aggregate.write_text("not json", encoding="utf-8")
+        client = _make_ia_client({})
+        cached = _get_item_files(self.addon, client, "item-one", "test")
+        self.assertEqual([f.name for f in cached], ["movie.mp4"])
+
+    def test_item_cache_rejects_invalid_identifier(self) -> None:
+        with self.assertRaises(SourceError):
+            save_item_cache(self.addon, "test", "../outside", [])
 
     def test_cache_rejects_invalid_source_id(self) -> None:
         with self.assertRaises(SourceError):
