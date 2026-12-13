@@ -313,6 +313,14 @@ class SourceMutationTests(unittest.TestCase):
         cached = _get_item_files(self.addon, client, "item-one", "test")
         self.assertEqual([f.name for f in cached], ["movie.mp4"])
 
+    def test_forced_collection_refresh_invalidates_item_caches(self) -> None:
+        source = {"id": "test", "name": "Test", "kind": "collection", "value": "prelinger"}
+        save_sources(self.addon, [source])
+        save_item_cache(self.addon, "test", "item-one", [{"name": "old.mp4", "size": 10, "format": "MPEG4"}])
+        client = _make_ia_client({"search:collection:prelinger": [("item-one", "Item One")]})
+        _resolve_source(self.addon, client, source, self.gui, force=True)
+        self.assertIsNone(load_item_cache(self.addon, "test", "item-one", 360))
+
     def test_item_cache_rejects_invalid_identifier(self) -> None:
         with self.assertRaises(SourceError):
             save_item_cache(self.addon, "test", "../outside", [])

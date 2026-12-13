@@ -70,6 +70,10 @@ def save_item_cache(addon, source_id: str, identifier: str, files: list[dict]) -
     _write_json_atomic(_item_cache_path(addon, source_id, identifier), data)
 
 
+def clear_item_caches(addon, source_id: str) -> None:
+    shutil.rmtree(_cache_path(addon, source_id).parent / source_id, ignore_errors=True)
+
+
 def clear_cache(addon, source_id: str) -> None:
     _cache_path(addon, source_id).unlink(missing_ok=True)
-    shutil.rmtree(_profile_dir(addon) / "cache" / source_id, ignore_errors=True)
+    clear_item_caches(addon, source_id)

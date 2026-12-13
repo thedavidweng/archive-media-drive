@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 
-from .cache import load_cache, load_item_cache, save_cache, save_item_cache
+from .cache import clear_item_caches, load_cache, load_item_cache, save_cache, save_item_cache
 from .settings import load_sources
 
 
@@ -69,6 +69,8 @@ def _resolve_source(addon, ia_client, source: dict, xbmcgui, force: bool = False
         }
 
     save_cache(addon, source["id"], data)
+    if force and source["kind"] != "item":
+        clear_item_caches(addon, source["id"])
     return data
 
 
