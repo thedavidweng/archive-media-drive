@@ -68,7 +68,8 @@ def _resolve_source(addon, ia_client, source: dict, xbmcgui, force: bool = False
             "items": {},
         }
 
-    save_cache(addon, source["id"], data)
+    cache_data = {**data, "items": {}} if source["kind"] == "item" else data
+    save_cache(addon, source["id"], cache_data)
     if force and source["kind"] != "item":
         clear_item_caches(addon, source["id"])
     return data

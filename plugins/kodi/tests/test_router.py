@@ -31,7 +31,7 @@ class RouterTests(unittest.TestCase):
         self._xbmcgui.Dialog.return_value.yesno.return_value = False
         self._xbmcgui.DialogProgress.return_value.iscanceled.return_value = False
 
-    def _run(self, route: str, extra_params: dict | None = None, sources=None, ia_items=None) -> None:
+    def _run(self, route: str, extra_params: dict | None = None, sources=None, ia_items=None, profile: str | None = None) -> str:
         params = {"route": route}
         if extra_params:
             params.update(extra_params)
@@ -39,13 +39,15 @@ class RouterTests(unittest.TestCase):
         handle = 0
         argv = ["plugin://plugin.video.archivemediadrive/", str(handle), f"?{query}"]
 
-        tmpdir = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, tmpdir)
+        tmpdir = profile or tempfile.mkdtemp()
+        if profile is None:
+            self.addCleanup(shutil.rmtree, tmpdir)
 
         addon = MagicMock()
         addon.getSettingString.return_value = json.dumps(sources or [])
         addon.getAddonInfo.return_value = tmpdir
         self._xbmcaddon.Addon.return_value = addon
+        self._addon = addon
 
         list_items = []
 
@@ -65,6 +67,7 @@ class RouterTests(unittest.TestCase):
             run_with_handles(argv, ia_client=_make_ia_client(ia_items or {}))
 
         self._list_items = list_items
+        return tmpdir
 
     def test_root_lists_configured_sources_as_folders(self) -> None:
         sources = [
@@ -142,6 +145,24 @@ class RouterTests(unittest.TestCase):
             parsed = urlparse(url)
             qs = parse_qs(parsed.query)
             self.assertEqual(qs["route"], ["item"])
+
+    def test_single_item_source_route_uses_per_item_cache(self) -> None:
+        sources = [{"id": "test", "name": "Test", "kind": "item", "value": "item-one"}]
+        ia_items = {"item:item-one": [{"name": "seed.mp4", "size": 10, "format": "MPEG4"}]}
+        profile = self._run("source", extra_params={"source_id": "test"}, sources=sources, ia_items=ia_items)
+        save_cache(self._addon, "test", {
+            "resolvedAt": time.time(),
+            "source": sources[0],
+            "results": [{"identifier": "item-one", "title": "Test"}],
+            "items": {"item-one": [{"name": "stale.mp4", "size": 10, "format": "MPEG4"}]},
+        })
+        save_item_cache(self._addon, "test", "item-one", [{"name": "fresh.mp4", "size": 10, "format": "MPEG4"}])
+
+        self._run("source", extra_params={"source_id": "test"}, sources=sources, profile=profile)
+
+        labels = [c.args[2].label for c in self._xbmcplugin.addDirectoryItem.call_args_list]
+        self.assertIn("fresh.mp4", labels)
+        self.assertNotIn("stale.mp4", labels)
 
     def test_item_route_preserves_non_playable_files(self) -> None:
         ia_items = {
@@ -261,6 +282,13 @@ class SourceMutationTests(unittest.TestCase):
         client = _make_ia_client({"item:new": [{"name": "new.mp4"}]})
         result = _resolve_source(self.addon, client, load_sources(self.addon)[0], self.gui)
         self.assertEqual(result["items"]["new"][0]["name"], "new.mp4")
+
+    def test_item_source_cache_does_not_store_file_list(self) -> None:
+        client = _make_ia_client({"item:old": [{"name": "old.mp4"}]})
+        result = _resolve_source(self.addon, client, self.source, self.gui, force=True)
+        self.assertEqual(result["items"]["old"][0]["name"], "old.mp4")
+        cached = load_cache(self.addon, "test", 360)
+        self.assertEqual(cached["items"], {})
 
     def test_delete_invalidates_cache_before_id_is_reused(self) -> None:
         self.gui.Dialog.return_value.yesno.return_value = True

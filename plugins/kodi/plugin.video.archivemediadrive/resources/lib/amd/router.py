@@ -3,7 +3,7 @@ from __future__ import annotations
 import sys
 from urllib.parse import parse_qs, quote, urlencode
 
-from .catalog import _collect_entries, _dicts_to_files, _get_item_files, _resolve_source
+from .catalog import _collect_entries, _get_item_files, _resolve_source
 from .settings import load_sources
 from .source_dialogs import (
     _add_source,
@@ -73,8 +73,8 @@ def _render_source(handle, params, addon, xbmcgui, xbmcplugin, ia_client) -> Non
         return
 
     if source["kind"] == "item":
-        data = _resolve_source(addon, ia_client, source, xbmcgui)
-        files = _dicts_to_files(data["items"].get(source["value"], []))
+        _resolve_source(addon, ia_client, source, xbmcgui)
+        files = _get_item_files(addon, ia_client, source["value"], source["id"])
         item_params = {"identifier": source["value"], "source_id": source["id"]}
         _render_item(handle, item_params, addon, xbmcgui, xbmcplugin, ia_client, files=files)
         return
