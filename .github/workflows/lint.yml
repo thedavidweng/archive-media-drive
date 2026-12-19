@@ -62,4 +62,4 @@ jobs:
         with:
           python-version: '3.15'
       - run: python -m pip install codespell
-      - run: codespell -S 'vendor,*.pem'
+      - run: codespell -L arbitre -S 'vendor,*.pem'
