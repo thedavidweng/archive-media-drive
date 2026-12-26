@@ -125,8 +125,9 @@ class CaptureSearchTests(unittest.TestCase):
 
     def test_source_query_for_capture_remains_available(self) -> None:
         self.assertEqual(source_query_for_capture("collection", "prelinger"), "collection:prelinger")
+        self.assertEqual(source_query_for_capture("item", "TripDown1905"), "TripDown1905")
         with self.assertRaises(FixtureError):
-            source_query_for_capture("item", "TripDown1905")
+            capture_source_search("item", "TripDown1905", runner=_runner)
 
 
 class CommittedFixturesTests(unittest.TestCase):

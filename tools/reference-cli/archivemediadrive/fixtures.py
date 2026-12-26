@@ -108,11 +108,13 @@ def capture_search(query: str, *, ia_binary: str = "ia", runner: Runner = subpro
 def source_query_for_capture(kind: str, value: str) -> str:
     query = ia.build_search_query(kind, value)
     if query is None:
-        raise FixtureError("item sources do not produce a search fixture")
+        return value
     return query
 
 
 def capture_source_search(kind: str, value: str, *, ia_binary: str = "ia", runner: Runner = subprocess.run) -> dict:
+    if kind == "item":
+        raise FixtureError("item sources do not produce a search fixture")
     query = source_query_for_capture(kind, value)
     return capture_search(query, ia_binary=ia_binary, runner=runner)
 
