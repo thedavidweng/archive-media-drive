@@ -11,55 +11,108 @@ public static class CatalogGrouping
 
     private const int MinYear = 1880;
     private const int MaxYear = 2030;
+    private const int MinDecade = MinYear / 10 * 10;
+    private const int MaxDecade = MaxYear / 10 * 10;
+    private const int DecadeSlotCount = (MaxDecade - MinDecade) / 10 + 1;
+    private const int DecadeYearSlotCount = 10;
+    private const int TokenSlotCount = 28;
+    private const int NumberTokenIndex = 26;
+    private const int OtherTokenIndex = 27;
 
     public static bool ShouldGroup(int itemCount) => itemCount > FlatLimit;
 
     public static IReadOnlyList<CatalogGroup> BuildGroups(IReadOnlyList<ResolvedItem> items)
     {
-        var level1 = items.GroupBy(PrimaryKey, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
-        var groups = new List<CatalogGroup>();
+        Span<int> datedPrimaryCounts = stackalloc int[DecadeSlotCount];
+        Span<int> datedSecondaryCounts = stackalloc int[DecadeSlotCount * DecadeYearSlotCount];
+        Span<int> undatedPrimaryCounts = stackalloc int[TokenSlotCount];
+        Span<int> undatedSecondaryCounts = stackalloc int[TokenSlotCount * TokenSlotCount];
+        datedPrimaryCounts.Clear();
+        datedSecondaryCounts.Clear();
+        undatedPrimaryCounts.Clear();
+        undatedSecondaryCounts.Clear();
 
-        foreach (var pair in level1)
+        foreach (var item in items)
         {
-            if (pair.Value.Count <= MaxGroupSize)
+            ClassifyItem(item, out var dated, out var primaryIndex, out var secondaryIndex);
+            if (dated)
             {
-                groups.Add(new CatalogGroup(pair.Key, PrimaryName(pair.Key), pair.Value.Count));
-                continue;
+                datedPrimaryCounts[primaryIndex]++;
+                var yearIndex = secondaryIndex - (MinDecade + primaryIndex * 10);
+                datedSecondaryCounts[primaryIndex * DecadeYearSlotCount + yearIndex]++;
             }
-
-            var subs = new Dictionary<string, int>(StringComparer.Ordinal);
-            foreach (var item in pair.Value)
+            else
             {
-                var key = SecondaryKey(pair.Key, item);
-                subs.TryGetValue(key, out var count);
-                subs[key] = count + 1;
-            }
-
-            foreach (var sub in subs)
-            {
-                var key = pair.Key + "/" + sub.Key;
-                groups.Add(new CatalogGroup(key, SecondaryName(pair.Key, sub.Key), sub.Value));
+                undatedPrimaryCounts[primaryIndex]++;
+                undatedSecondaryCounts[primaryIndex * TokenSlotCount + secondaryIndex]++;
             }
         }
 
-        return groups
-            .OrderBy(g => g.Key.StartsWith("y", StringComparison.Ordinal) ? 0 : 1)
-            .ThenBy(g => g.Key, StringComparer.Ordinal)
-            .ToList();
+        var groups = new List<CatalogGroup>();
+        for (var decadeIndex = 0; decadeIndex < DecadeSlotCount; decadeIndex++)
+        {
+            var count = datedPrimaryCounts[decadeIndex];
+            if (count == 0)
+                continue;
+
+            var decade = MinDecade + decadeIndex * 10;
+            var primaryKey = "y" + decade.ToString(CultureInfo.InvariantCulture);
+            if (count <= MaxGroupSize)
+            {
+                groups.Add(new CatalogGroup(primaryKey, PrimaryName(primaryKey), count));
+                continue;
+            }
+
+            for (var yearIndex = 0; yearIndex < DecadeYearSlotCount; yearIndex++)
+            {
+                var subCount = datedSecondaryCounts[decadeIndex * DecadeYearSlotCount + yearIndex];
+                if (subCount == 0)
+                    continue;
+
+                var year = (decade + yearIndex).ToString(CultureInfo.InvariantCulture);
+                groups.Add(new CatalogGroup(primaryKey + "/" + year, year, subCount));
+            }
+        }
+
+        for (var tokenIndex = 0; tokenIndex < TokenSlotCount; tokenIndex++)
+        {
+            var count = undatedPrimaryCounts[tokenIndex];
+            if (count == 0)
+                continue;
+
+            var primaryKey = "n" + TokenKey(tokenIndex);
+            if (count <= MaxGroupSize)
+            {
+                groups.Add(new CatalogGroup(primaryKey, PrimaryName(primaryKey), count));
+                continue;
+            }
+
+            for (var secondaryIndex = 0; secondaryIndex < TokenSlotCount; secondaryIndex++)
+            {
+                var subCount = undatedSecondaryCounts[tokenIndex * TokenSlotCount + secondaryIndex];
+                if (subCount == 0)
+                    continue;
+
+                var secondaryKey = TokenKey(secondaryIndex);
+                groups.Add(new CatalogGroup(primaryKey + "/" + secondaryKey, SecondaryName(primaryKey, secondaryKey), subCount));
+            }
+        }
+
+        return groups;
     }
 
     public static IReadOnlyList<ResolvedItem> SelectGroup(IReadOnlyList<ResolvedItem> items, string key)
     {
-        var parts = key.Split(new[] { '/' }, 2);
-        var primary = parts[0];
-        var secondary = parts.Length > 1 ? parts[1] : null;
+        if (!TryParseGroupKey(key, out var keyDated, out var keyPrimaryIndex, out var keySecondaryIndex, out var hasSecondary))
+            return Array.Empty<ResolvedItem>();
 
         var selected = new List<ResolvedItem>();
         foreach (var item in items)
         {
-            if (!string.Equals(PrimaryKey(item), primary, StringComparison.Ordinal))
+            ClassifyItem(item, out var dated, out var primaryIndex, out var secondaryIndex);
+            if (dated != keyDated || primaryIndex != keyPrimaryIndex)
                 continue;
-            if (secondary is not null && !string.Equals(SecondaryKey(primary, item), secondary, StringComparison.Ordinal))
+            if (hasSecondary && secondaryIndex != keySecondaryIndex)
                 continue;
             selected.Add(item);
         }
@@ -80,30 +133,153 @@ public static class CatalogGrouping
     {
         if (item.Year is { } year && year >= MinYear && year <= MaxYear)
             return "y" + (year / 10 * 10).ToString(CultureInfo.InvariantCulture);
-        return "n" + TokenAt(item.DisplayName, 0);
+
+        TokenIndexes(item.DisplayName, out var first, out _);
+        return "n" + TokenKey(first);
     }
 
-    private static string SecondaryKey(string primary, ResolvedItem item)
-        => primary.StartsWith("y", StringComparison.Ordinal)
-            ? (item.Year ?? 0).ToString(CultureInfo.InvariantCulture)
-            : TokenAt(item.DisplayName, 1);
-
-    private static string TokenAt(string title, int index)
+    private static void ClassifyItem(ResolvedItem item, out bool dated, out int primaryIndex, out int secondaryIndex)
     {
-        var seen = 0;
+        if (item.Year is { } year && year >= MinYear && year <= MaxYear)
+        {
+            dated = true;
+            primaryIndex = (year / 10 * 10 - MinDecade) / 10;
+            secondaryIndex = year;
+            return;
+        }
+
+        dated = false;
+        TokenIndexes(item.DisplayName, out primaryIndex, out secondaryIndex);
+    }
+
+    private static void TokenIndexes(string title, out int first, out int second)
+    {
+        first = OtherTokenIndex;
+        second = OtherTokenIndex;
+        var seenFirst = false;
         foreach (var c in title)
         {
             if (!char.IsLetterOrDigit(c))
                 continue;
-            if (seen++ < index)
+
+            var token = TokenIndex(c);
+            if (!seenFirst)
+            {
+                first = token;
+                seenFirst = true;
                 continue;
-            if (char.IsDigit(c))
-                return "num";
-            var upper = char.ToUpperInvariant(c);
-            return upper >= 'A' && upper <= 'Z' ? upper.ToString() : "other";
+            }
+
+            second = token;
+            return;
+        }
+    }
+
+    private static int TokenIndex(char c)
+    {
+        if (char.IsDigit(c))
+            return NumberTokenIndex;
+
+        var upper = char.ToUpperInvariant(c);
+        return upper >= 'A' && upper <= 'Z' ? upper - 'A' : OtherTokenIndex;
+    }
+
+    private static string TokenKey(int token) => token switch
+    {
+        NumberTokenIndex => "num",
+        OtherTokenIndex => "other",
+        _ => ((char)('A' + token)).ToString(),
+    };
+
+    private static bool TryParseGroupKey(string key, out bool dated, out int primaryIndex, out int secondaryIndex, out bool hasSecondary)
+    {
+        dated = false;
+        primaryIndex = -1;
+        secondaryIndex = -1;
+        hasSecondary = false;
+
+        var slash = key.IndexOf('/');
+        var primaryLength = slash < 0 ? key.Length : slash;
+        if (primaryLength == 0)
+            return false;
+
+        if (key[0] == 'y')
+        {
+            if (primaryLength != 5 || !TryParseDigits(key, 1, 4, out var decade) || decade < MinDecade || decade > MaxDecade || decade % 10 != 0)
+                return false;
+
+            dated = true;
+            primaryIndex = (decade - MinDecade) / 10;
+            if (slash < 0)
+                return true;
+
+            var secondaryLength = key.Length - slash - 1;
+            if (secondaryLength != 4 || !TryParseDigits(key, slash + 1, 4, out var year))
+                return false;
+
+            secondaryIndex = year;
+            hasSecondary = true;
+            return true;
         }
 
-        return "other";
+        if (key[0] != 'n' || !TryParseToken(key, 1, primaryLength - 1, out primaryIndex))
+            return false;
+
+        if (slash < 0)
+            return true;
+
+        if (!TryParseToken(key, slash + 1, key.Length - slash - 1, out secondaryIndex))
+            return false;
+
+        hasSecondary = true;
+        return true;
+    }
+
+    private static bool TryParseDigits(string value, int start, int length, out int number)
+    {
+        number = 0;
+        if (start < 0 || length < 0 || start + length > value.Length)
+            return false;
+
+        for (var i = start; i < start + length; i++)
+        {
+            var c = value[i];
+            if (c < '0' || c > '9')
+                return false;
+            number = number * 10 + c - '0';
+        }
+
+        return true;
+    }
+
+    private static bool TryParseToken(string value, int start, int length, out int token)
+    {
+        token = -1;
+        if (start < 0 || length < 0 || start + length > value.Length)
+            return false;
+
+        if (length == 1)
+        {
+            var c = value[start];
+            if (c < 'A' || c > 'Z')
+                return false;
+            token = c - 'A';
+            return true;
+        }
+
+        if (length == 3 && value[start] == 'n' && value[start + 1] == 'u' && value[start + 2] == 'm')
+        {
+            token = NumberTokenIndex;
+            return true;
+        }
+
+        if (length == 5 && value[start] == 'o' && value[start + 1] == 't' && value[start + 2] == 'h' && value[start + 3] == 'e' && value[start + 4] == 'r')
+        {
+            token = OtherTokenIndex;
+            return true;
+        }
+
+        return false;
     }
 
     private static string TokenLabel(string token) => token switch
