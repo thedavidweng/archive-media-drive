@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Text;
 using System.Text.Json;
 
 namespace ArchiveMediaDrive.Core;
@@ -87,12 +86,17 @@ public sealed class SourceRefreshService
 
     private static IReadOnlyList<ResolvedItem> SortAndLimit(IReadOnlyList<ResolvedItem> items)
     {
-        var sorted = items
-            .Where(i => !string.IsNullOrWhiteSpace(i.Identifier))
-            .GroupBy(i => i.Identifier, StringComparer.Ordinal)
-            .Select(g => g.First())
-            .OrderBy(i => i.Identifier, StringComparer.Ordinal)
-            .ToList();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var sorted = new List<ResolvedItem>(items.Count);
+        foreach (var item in items)
+        {
+            if (string.IsNullOrWhiteSpace(item.Identifier))
+                continue;
+            if (seen.Add(item.Identifier))
+                sorted.Add(item);
+        }
+
+        sorted.Sort(static (left, right) => string.CompareOrdinal(left.Identifier, right.Identifier));
         if (sorted.Count > MaxIdentifiers)
             sorted.RemoveRange(MaxIdentifiers, sorted.Count - MaxIdentifiers);
         return sorted;
@@ -126,25 +130,25 @@ public sealed class FileSystemSourceSnapshotStore : ISourceSnapshotStore
         _storeDirectory = storeDirectory;
     }
 
-    public Task<SourceSnapshot?> GetAsync(string sourceId, CancellationToken cancellationToken)
+    public async Task<SourceSnapshot?> GetAsync(string sourceId, CancellationToken cancellationToken)
     {
         var path = GetPath(sourceId);
         if (!File.Exists(path))
-            return Task.FromResult<SourceSnapshot?>(null);
+            return null;
 
         var info = new FileInfo(path);
         if (_cache.TryGetValue(path, out var cached)
             && cached.LastWriteTicks == info.LastWriteTimeUtc.Ticks
             && cached.Length == info.Length)
         {
-            return Task.FromResult<SourceSnapshot?>(cached.Snapshot);
+            return cached.Snapshot;
         }
 
-        var json = File.ReadAllText(path);
-        var snapshot = JsonSerializer.Deserialize<SourceSnapshot>(json, ArchiveMediaDriveJson.Options);
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
+        var snapshot = await JsonSerializer.DeserializeAsync<SourceSnapshot>(stream, ArchiveMediaDriveJson.Options, cancellationToken);
         if (snapshot is not null)
             _cache[path] = new CachedSnapshot(info.LastWriteTimeUtc.Ticks, info.Length, snapshot);
-        return Task.FromResult(snapshot);
+        return snapshot;
     }
 
     public async Task SaveAsync(SourceSnapshot snapshot, CancellationToken cancellationToken)
@@ -155,20 +159,21 @@ public sealed class FileSystemSourceSnapshotStore : ISourceSnapshotStore
         var temp = path + ".new";
         var previous = path + ".previous";
 
-        await Task.Run(() =>
+        try
         {
-            var json = JsonSerializer.Serialize(snapshot, ArchiveMediaDriveJson.Options);
-            File.WriteAllText(temp, json);
-            if (File.Exists(path))
+            using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true))
             {
-                TryDelete(previous);
-                File.Replace(temp, path, previous);
+                await JsonSerializer.SerializeAsync(stream, snapshot, ArchiveMediaDriveJson.Options, cancellationToken);
+                await stream.FlushAsync(cancellationToken);
             }
-            else
-            {
-                File.Move(temp, path);
-            }
-        }, cancellationToken);
+
+            AtomicFile.ReplaceWithBackup(temp, path, previous);
+        }
+        catch
+        {
+            AtomicFile.TryDelete(temp);
+            throw;
+        }
 
         var written = new FileInfo(path);
         _cache[path] = new CachedSnapshot(written.LastWriteTimeUtc.Ticks, written.Length, snapshot);
@@ -176,33 +181,7 @@ public sealed class FileSystemSourceSnapshotStore : ISourceSnapshotStore
 
     private string GetPath(string sourceId)
     {
-        var fileName = SanitizeFileName(sourceId) + ".json";
+        var fileName = AtomicFile.SanitizeFileName(sourceId, "snapshot") + ".json";
         return Path.Combine(_storeDirectory, fileName);
-    }
-
-    private static string SanitizeFileName(string name)
-    {
-        var sb = new StringBuilder();
-        foreach (var c in name)
-        {
-            if (char.IsLetterOrDigit(c) || c == '-' || c == '_' || c == '.')
-                sb.Append(c);
-            else
-                sb.Append('-');
-        }
-        var result = sb.ToString().Trim('-');
-        return string.IsNullOrEmpty(result) ? "snapshot" : result;
-    }
-
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-                File.Delete(path);
-        }
-        catch
-        {
-        }
     }
 }

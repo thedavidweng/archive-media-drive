@@ -42,4 +42,47 @@ public sealed class FileSystemSourceSnapshotStoreTests : IDisposable
 
         Assert.Equal(5, (await reader.GetAsync("s", CancellationToken.None))!.Count);
     }
+
+    [Fact]
+    public async Task SaveAsync_round_trips_unicode_items_without_leaving_a_candidate_file()
+    {
+        var store = new FileSystemSourceSnapshotStore(_dir);
+        var snapshot = Snap("source/with unicode", 1) with
+        {
+            Items = new[] { new ResolvedItem { Identifier = " café/ ", Title = "café" } },
+        };
+
+        await store.SaveAsync(snapshot, CancellationToken.None);
+        var loaded = await store.GetAsync(snapshot.SourceId, CancellationToken.None);
+
+        Assert.Equal("café", loaded!.Items![0].Title);
+        Assert.False(File.Exists(Path.Combine(_dir, "source-with-unicode.json.new")));
+        Assert.True(File.Exists(Path.Combine(_dir, "source-with-unicode.json")));
+    }
+
+    [Fact]
+    public void AtomicFile_sanitizes_file_names_with_a_fallback()
+    {
+        Assert.Equal("abc-def-1_9", AtomicFile.SanitizeFileName("abc def/1_9", "fallback"));
+        Assert.Equal("fallback", AtomicFile.SanitizeFileName("///", "fallback"));
+    }
+
+    [Fact]
+    public void AtomicFile_replaces_new_and_existing_targets()
+    {
+        var target = Path.Combine(_dir, "target.json");
+        var first = Path.Combine(_dir, "first.json");
+        var second = Path.Combine(_dir, "second.json");
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(first, "first");
+        File.WriteAllText(second, "second");
+
+        AtomicFile.Replace(first, target);
+        Assert.Equal("first", File.ReadAllText(target));
+        Assert.False(File.Exists(first));
+
+        AtomicFile.Replace(second, target);
+        Assert.Equal("second", File.ReadAllText(target));
+        Assert.False(File.Exists(second));
+    }
 }

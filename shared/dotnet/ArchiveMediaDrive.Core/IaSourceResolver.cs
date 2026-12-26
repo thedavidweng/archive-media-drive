@@ -100,13 +100,20 @@ public sealed class IaSourceResolver : IIaSourceResolver
     {
         if (!entry.TryGetProperty(name, out var el))
             return null;
-        return el.ValueKind switch
+        var scalar = FirstScalar(el);
+        return scalar.ValueKind switch
         {
-            JsonValueKind.String => el.GetString(),
-            JsonValueKind.Number => el.ToString(),
-            JsonValueKind.Array when el.GetArrayLength() > 0 => el[0].ValueKind == JsonValueKind.String ? el[0].GetString() : el[0].ToString(),
+            JsonValueKind.String => scalar.GetString(),
+            JsonValueKind.Number => scalar.ToString(),
             _ => null,
         };
+    }
+
+    private static JsonElement FirstScalar(JsonElement element)
+    {
+        while (element.ValueKind == JsonValueKind.Array && element.GetArrayLength() > 0)
+            element = element[0];
+        return element;
     }
 
     private static int? ReadYear(JsonElement entry)
@@ -126,24 +133,19 @@ public sealed class IaSourceResolver : IIaSourceResolver
 
     private static int? ParseYearElement(JsonElement el)
     {
-        if (el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var number) && number is >= 1800 and <= 2100)
+        var scalar = FirstScalar(el);
+        if (scalar.ValueKind == JsonValueKind.Number && scalar.TryGetInt32(out var number) && number is >= 1800 and <= 2100)
             return number;
-        if (el.ValueKind == JsonValueKind.String)
-            return ArchiveItemPresentation.ParseYearValue(el.GetString());
-        if (el.ValueKind == JsonValueKind.Array && el.GetArrayLength() > 0)
-            return ParseYearElement(el[0]);
+        if (scalar.ValueKind == JsonValueKind.String)
+            return ArchiveItemPresentation.ParseYearValue(scalar.GetString());
         return null;
     }
 
     private static string BuildQuery(SourceDefinition source)
     {
-        return source.Kind switch
-        {
-            SourceKind.Collection => $"collection:{SourceNormalizer.NormalizeValue(SourceKind.Collection, source.Value)}",
-            SourceKind.Favorites => $"collection:fav-{SourceNormalizer.NormalizeValue(SourceKind.Favorites, source.Value)}",
-            SourceKind.Search => source.Value,
-            _ => throw new SourceContractException($"unsupported source kind for search: {source.Kind}"),
-        };
+        if (source.Kind is SourceKind.Collection or SourceKind.Favorites or SourceKind.Search)
+            return SourceQuery.For(source);
+        throw new SourceContractException($"unsupported source kind for search: {source.Kind}");
     }
 
     private async Task<JsonDocument> SendWithRetryAsync(string uri, CancellationToken cancellationToken)
@@ -164,7 +166,7 @@ public sealed class IaSourceResolver : IIaSourceResolver
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
                 if (attempt >= MaxRetries) throw;
-                await Task.Delay(RetryDelay + TimeSpan.FromMilliseconds(Jitter()), cancellationToken);
+                await Task.Delay(DelayWithJitter(RetryDelay), cancellationToken);
                 continue;
             }
 
@@ -192,9 +194,12 @@ public sealed class IaSourceResolver : IIaSourceResolver
                 response.Dispose();
             }
 
-            await Task.Delay(delay + TimeSpan.FromMilliseconds(Jitter()), cancellationToken);
+            await Task.Delay(DelayWithJitter(delay), cancellationToken);
         }
     }
+
+    private static TimeSpan DelayWithJitter(TimeSpan delay)
+        => delay + TimeSpan.FromMilliseconds(Jitter());
 
     private static int Jitter()
     {

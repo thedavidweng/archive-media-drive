@@ -10,8 +10,14 @@ public sealed class SourceRefreshServiceTests
         public Func<SourceDefinition, CancellationToken, Task<IReadOnlyList<string>>> Behavior { get; set; } = (_, _) =>
             throw new SourceContractException("not configured");
 
+        public Func<SourceDefinition, CancellationToken, Task<IReadOnlyList<ResolvedItem>>>? ItemsBehavior { get; set; }
+
         public async Task<IReadOnlyList<ResolvedItem>> ResolveAsync(SourceDefinition source, CancellationToken cancellationToken)
-            => ArchiveItemPresentation.FromIdentifiers((await Behavior(source, cancellationToken)).ToArray());
+        {
+            if (ItemsBehavior is { } itemsBehavior)
+                return await itemsBehavior(source, cancellationToken);
+            return ArchiveItemPresentation.FromIdentifiers((await Behavior(source, cancellationToken)).ToArray());
+        }
     }
 
     private sealed class FakeSnapshotStore : ISourceSnapshotStore
@@ -192,5 +198,31 @@ public sealed class SourceRefreshServiceTests
 
         Assert.Equal(new[] { "alpha", "beta" }, snapshot.Identifiers);
         Assert.Equal(2, snapshot.Count);
+    }
+
+    [Fact]
+    public async Task RefreshAsync_preserves_first_duplicate_item_and_sorts_deterministically()
+    {
+        var items = new[]
+        {
+            new ResolvedItem { Identifier = "zeta", Title = "zeta" },
+            new ResolvedItem { Identifier = "alpha", Title = "first alpha" },
+            new ResolvedItem { Identifier = " ", Title = "blank" },
+            new ResolvedItem { Identifier = "beta", Title = "beta" },
+            new ResolvedItem { Identifier = "alpha", Title = "second alpha" },
+        };
+        var resolver = new FakeResolver
+        {
+            ItemsBehavior = (_, _) => Task.FromResult<IReadOnlyList<ResolvedItem>>(items),
+        };
+        var store = new FakeSnapshotStore();
+        var service = new SourceRefreshService(resolver, store);
+
+        var snapshot = await service.RefreshAsync(
+            new SourceDefinition { Id = "s", Name = "S", Kind = SourceKind.Collection, Value = "prelinger" },
+            CancellationToken.None);
+
+        Assert.Equal(new[] { "alpha", "beta", "zeta" }, snapshot.Identifiers);
+        Assert.Equal("first alpha", snapshot.Items![0].Title);
     }
 }

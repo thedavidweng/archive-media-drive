@@ -317,5 +317,38 @@ public sealed class IaSourceResolverTests
         Assert.True(item.Description!.Length <= ArchiveItemPresentation.MaxDescriptionLength + 1);
         Assert.EndsWith("…", item.Description);
     }
+
+    [Fact]
+    public void ReadItem_reads_scalar_values_from_nested_array_metadata()
+    {
+        using var doc = JsonDocument.Parse("""
+            {"identifier":[["nested-id"]],"title":[["Nested Title"]],"year":[["1948"]],"runtime":[["10 min"]]}
+            """);
+        var item = IaSourceResolver.ReadItem(doc.RootElement);
+
+        Assert.NotNull(item);
+        Assert.Equal("nested-id", item!.Identifier);
+        Assert.Equal("Nested Title", item.Title);
+        Assert.Equal(1948, item.Year);
+        Assert.Equal("10 min", item.Runtime);
+    }
+
+    [Fact]
+    public async Task Collection_query_uses_the_shared_identifier_normalizer()
+    {
+        var captured = string.Empty;
+        var handler = new FakeHandler(req =>
+        {
+            captured = req.RequestUri!.Query;
+            return Json(SearchResponse(new[] { "alpha" }, numFound: 1, start: 0));
+        });
+        var resolver = new IaSourceResolver(new HttpClient(handler));
+
+        await resolver.ResolveAsync(
+            new SourceDefinition { Id = "s", Name = "S", Kind = SourceKind.Collection, Value = "https://archive.org/details/prelinger" },
+            CancellationToken.None);
+
+        Assert.Contains("collection%3Aprelinger", captured);
+    }
 }
 
