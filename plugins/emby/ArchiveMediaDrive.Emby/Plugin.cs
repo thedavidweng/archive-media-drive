@@ -10,13 +10,16 @@ public sealed class Plugin : BasePluginSimpleUI<PluginOptions>, IHasWebPages
 {
     private readonly IApplicationHost _applicationHost;
     private readonly object _initLock = new();
+    private readonly SemaphoreSlim _applyLock = new(1, 1);
     private RcloneEnvironment? _rcloneEnvironment;
+    private IRcloneGateway? _rcloneGateway;
     private EmbyManagedLibraryService? _managedLibrary;
     private ChannelMappingService? _channelMapping;
     private SourceRefreshService? _sourceRefresh;
     private FileSystemSourceSnapshotStore? _sourceStore;
     private IConfigurationCoordinator? _configurationCoordinator;
     private IDiagnosticsPackageBuilder? _diagnosticsBuilder;
+    private bool _servicesReady;
     private static readonly HttpClient SharedHttpClient = new();
 
     public Plugin(IApplicationHost applicationHost)
@@ -38,6 +41,15 @@ public sealed class Plugin : BasePluginSimpleUI<PluginOptions>, IHasWebPages
         {
             EnsureServices();
             return _rcloneEnvironment!;
+        }
+    }
+
+    public IRcloneGateway RcloneGateway
+    {
+        get
+        {
+            EnsureServices();
+            return _rcloneGateway!;
         }
     }
 
@@ -115,10 +127,18 @@ public sealed class Plugin : BasePluginSimpleUI<PluginOptions>, IHasWebPages
     {
         try
         {
-            EnsureServices();
-            var sources = EmbySourceMapper.Map(options);
-            await _configurationCoordinator!.ApplyAsync(sources, default).ConfigureAwait(false);
-            await ReconcileManagedLibraryAsync(options).ConfigureAwait(false);
+            await _applyLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                EnsureServices();
+                var sources = EmbySourceMapper.Map(options);
+                await _configurationCoordinator!.ApplyAsync(sources, default).ConfigureAwait(false);
+                await ReconcileManagedLibraryAsync(options).ConfigureAwait(false);
+            }
+            finally
+            {
+                _applyLock.Release();
+            }
         }
         catch (Exception)
         {
@@ -129,7 +149,8 @@ public sealed class Plugin : BasePluginSimpleUI<PluginOptions>, IHasWebPages
     {
         try
         {
-            _managedLibrary?.Dispose();
+            lock (_initLock)
+                _managedLibrary?.Dispose();
         }
         finally
         {
@@ -155,12 +176,12 @@ public sealed class Plugin : BasePluginSimpleUI<PluginOptions>, IHasWebPages
 
     private void EnsureServices()
     {
-        if (_rcloneEnvironment is not null)
+        if (Volatile.Read(ref _servicesReady))
             return;
 
         lock (_initLock)
         {
-            if (_rcloneEnvironment is not null)
+            if (Volatile.Read(ref _servicesReady))
                 return;
 
             var dataDir = DataFolderPath;
@@ -170,27 +191,34 @@ public sealed class Plugin : BasePluginSimpleUI<PluginOptions>, IHasWebPages
             var downloader = new HttpAssetDownloader(SharedHttpClient, manifest.ReleaseBaseUrl);
             var rid = RcloneEnvironment.DetectRid();
             var runtimeManager = new RcloneRuntimeManager(dataDir, manifest, downloader, rid);
-            _rcloneEnvironment = new RcloneEnvironment(runtimeManager, Path.Combine(dataDir, "rclone"));
-
+            var rcloneEnvironment = new RcloneEnvironment(runtimeManager, Path.Combine(dataDir, "rclone"));
+            var rcloneGateway = new RcloneLoopbackGateway(rcloneEnvironment);
             var resolver = new IaSourceResolver(SharedHttpClient);
-            _sourceStore = new FileSystemSourceSnapshotStore(Path.Combine(dataDir, "sources"));
-            _sourceRefresh = new SourceRefreshService(resolver, _sourceStore);
-            _channelMapping = new ChannelMappingService(_sourceRefresh, _sourceStore, new RcloneLoopbackGateway(_rcloneEnvironment));
-
-            _configurationCoordinator = new ConfigurationCoordinator(
-                _rcloneEnvironment,
-                _sourceRefresh,
-                _sourceStore,
+            var sourceStore = new FileSystemSourceSnapshotStore(Path.Combine(dataDir, "sources"));
+            var sourceRefresh = new SourceRefreshService(resolver, sourceStore);
+            var channelMapping = new ChannelMappingService(sourceRefresh, sourceStore, rcloneGateway);
+            var configurationCoordinator = new ConfigurationCoordinator(
+                rcloneEnvironment,
+                sourceRefresh,
+                sourceStore,
                 resolver,
                 dataDir,
                 mount: null);
-
-            _diagnosticsBuilder = new DiagnosticsPackageBuilder();
-
-            _managedLibrary = new EmbyManagedLibraryService(
-                _rcloneEnvironment,
+            var diagnosticsBuilder = new DiagnosticsPackageBuilder();
+            var managedLibrary = new EmbyManagedLibraryService(
+                rcloneEnvironment,
                 resolver,
                 dataDir);
+
+            _rcloneEnvironment = rcloneEnvironment;
+            _rcloneGateway = rcloneGateway;
+            _sourceStore = sourceStore;
+            _sourceRefresh = sourceRefresh;
+            _channelMapping = channelMapping;
+            _configurationCoordinator = configurationCoordinator;
+            _diagnosticsBuilder = diagnosticsBuilder;
+            _managedLibrary = managedLibrary;
+            Volatile.Write(ref _servicesReady, true);
         }
     }
 

@@ -268,6 +268,23 @@ public sealed class ChannelMappingTests
         Assert.Equal(2, result.Items.Count(i => i.Type == ChannelItemType.Media));
     }
 
+    [Fact]
+    public async Task Paginated_browse_counts_all_media_and_returns_only_the_requested_slice()
+    {
+        var gateway = new PathGateway();
+        gateway.Listings["extras"] = Enumerable.Range(0, 30)
+            .Select(i => F($"clip{i:00}.mp4", path: $"extras/clip{i:00}.mp4"))
+            .ToList();
+        var service = CreateService(gateway);
+
+        var result = await service.GetChannelItemsAsync(
+            new InternalChannelItemQuery { FolderId = "item/alpha/extras", StartIndex = 7, Limit = 5 },
+            CancellationToken.None);
+
+        Assert.Equal(30, result.TotalRecordCount);
+        Assert.Equal(new[] { "clip07.mp4", "clip08.mp4", "clip09.mp4", "clip10.mp4", "clip11.mp4" }, result.Items.Select(i => i.Name));
+    }
+
     private sealed class PathGateway : IRcloneGateway
     {
         public Dictionary<string, List<RawNode>> Listings { get; } = new();

@@ -62,6 +62,33 @@ public sealed class PluginServiceRegistrationTests : IDisposable
     }
 
     [Fact]
+    public void Source_configuration_parse_reuses_the_last_result_while_json_is_unchanged()
+    {
+        var json = "[{\"id\":\"prelinger\",\"name\":\"Prelinger\",\"kind\":\"Collection\",\"value\":\"prelinger\",\"enabled\":true,\"refreshMinutes\":720}]";
+        var copy = new string(json.ToCharArray());
+
+        var first = SourceConfigurationParser.Parse(json);
+        var second = SourceConfigurationParser.Parse(copy);
+        var changed = SourceConfigurationParser.Parse(json.Replace("720", "360", StringComparison.Ordinal));
+
+        Assert.Same(first, second);
+        Assert.NotSame(first, changed);
+        Assert.Equal(360, changed[0].RefreshMinutes);
+    }
+
+    [Fact]
+    public void Source_configuration_parse_publishes_the_cached_result_to_concurrent_readers()
+    {
+        var json = "[{\"id\":\"prelinger\",\"name\":\"Prelinger\",\"kind\":\"Collection\",\"value\":\"prelinger\",\"enabled\":true,\"refreshMinutes\":720}]";
+        var expected = SourceConfigurationParser.Parse(json);
+        var results = new IReadOnlyList<ArchiveMediaDrive.Core.SourceDefinition>[64];
+
+        Parallel.For(0, results.Length, i => results[i] = SourceConfigurationParser.Parse(json));
+
+        Assert.All(results, result => Assert.Same(expected, result));
+    }
+
+    [Fact]
     public void Warm_up_service_is_registered_as_a_hosted_service()
     {
         var services = new ServiceCollection();

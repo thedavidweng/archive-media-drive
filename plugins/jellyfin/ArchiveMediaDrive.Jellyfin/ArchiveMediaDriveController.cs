@@ -58,7 +58,7 @@ public sealed class ArchiveMediaDriveController : ControllerBase
     public async Task<IActionResult> Apply(CancellationToken cancellationToken)
     {
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
-        var sources = LoadSources(config.SourcesJson);
+        var sources = SourceConfigurationParser.Parse(config.SourcesJson);
 
         var result = await _coordinator.ApplyAsync(sources, cancellationToken);
 
@@ -67,9 +67,6 @@ public sealed class ArchiveMediaDriveController : ControllerBase
 
         return Ok(result);
     }
-
-    private static IReadOnlyList<SourceDefinition> LoadSources(string sourcesJson)
-        => SourceConfigurationParser.Parse(sourcesJson);
 
     private async Task<object> BuildStatusAsync(CancellationToken cancellationToken)
     {
@@ -94,12 +91,9 @@ public sealed class ArchiveMediaDriveController : ControllerBase
     private async Task<DiagnosticsPackageContext> BuildContextAsync(CancellationToken cancellationToken)
     {
         var dataDir = DataDirectory;
-        var sourcesTask = GetSourcesAsync(cancellationToken);
+        var sources = GetSources();
         var probeTask = TryProbeAsync(cancellationToken);
-        var sources = await sourcesTask;
         var snapshotsTask = GetSourceSummariesAsync(sources, cancellationToken);
-        // The probe may install the rclone runtime under dataDir, so measure the
-        // directory only after it finishes.
         var probe = await probeTask;
         var cacheSizeTask = GetDirectorySizeAsync(dataDir, cancellationToken);
         await Task.WhenAll(cacheSizeTask, snapshotsTask);
@@ -131,20 +125,25 @@ public sealed class ArchiveMediaDriveController : ControllerBase
         };
     }
 
-    private async Task<IReadOnlyList<SourceDefinition>> GetSourcesAsync(CancellationToken cancellationToken)
+    private static IReadOnlyList<SourceDefinition> GetSources()
     {
         var config = Plugin.Instance?.Configuration;
-        if (config is null)
-            return Array.Empty<SourceDefinition>();
-
-        return await Task.Run(() => LoadSources(config.SourcesJson), cancellationToken);
+        return config is null
+            ? Array.Empty<SourceDefinition>()
+            : SourceConfigurationParser.Parse(config.SourcesJson);
     }
 
     private async Task<IReadOnlyList<SourceSnapshot>> GetSourceSummariesAsync(IReadOnlyList<SourceDefinition> sources, CancellationToken cancellationToken)
     {
         var tasks = sources.Select(s => _sourceStore.GetAsync(s.Id, cancellationToken)).ToList();
         var results = await Task.WhenAll(tasks);
-        return results.Where(s => s is not null).Cast<SourceSnapshot>().ToList();
+        var snapshots = new List<SourceSnapshot>(results.Length);
+        foreach (var snapshot in results)
+        {
+            if (snapshot is not null)
+                snapshots.Add(snapshot);
+        }
+        return snapshots;
     }
 
     private async Task<RcloneProbe?> TryProbeAsync(CancellationToken cancellationToken)
@@ -199,7 +198,7 @@ public sealed class ArchiveMediaDriveController : ControllerBase
                     }
                     catch (IOException)
                     {
-                        return 0L; // removed while scanning
+                        return 0L;
                     }
                 });
         }, cancellationToken);

@@ -17,6 +17,7 @@ public sealed class ChannelStructureReconcileHostedService : IHostedService
     private readonly IChannelManager _channels;
     private readonly ILogger<ChannelStructureReconcileHostedService> _logger;
     private readonly CancellationTokenSource _stop = new();
+    private readonly object _lifecycleLock = new();
     private Task? _run;
 
     public ChannelStructureReconcileHostedService(
@@ -31,16 +32,23 @@ public sealed class ChannelStructureReconcileHostedService : IHostedService
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        _run = Task.Run(() => RunAsync(_stop.Token));
+        lock (_lifecycleLock)
+        {
+            if (_run is null)
+                _run = Task.Run(() => RunAsync(_stop.Token));
+        }
         return Task.CompletedTask;
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
         _stop.Cancel();
-        if (_run is not null)
+        Task? run;
+        lock (_lifecycleLock)
+            run = _run;
+        if (run is not null)
         {
-            try { await Task.WhenAny(_run, Task.Delay(TimeSpan.FromSeconds(5), cancellationToken)).ConfigureAwait(false); }
+            try { await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(5), cancellationToken)).ConfigureAwait(false); }
             catch (OperationCanceledException) { }
         }
     }

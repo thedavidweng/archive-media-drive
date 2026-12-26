@@ -12,11 +12,21 @@ public sealed class EmbyManagedLibraryService : IDisposable
     private readonly RcloneEnvironment _rcloneEnvironment;
     private readonly IIaSourceResolver _resolver;
     private readonly string _dataDir;
+    private readonly object _stateLock = new();
+    private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
     private ManagedLibraryService? _managedLibrary;
     private bool _disposed;
 
     public string MountPoint => Path.Combine(_dataDir, "mount");
-    public bool IsRunning => _managedLibrary?.IsRunning ?? false;
+
+    public bool IsRunning
+    {
+        get
+        {
+            lock (_stateLock)
+                return _managedLibrary?.IsRunning ?? false;
+        }
+    }
 
     public EmbyManagedLibraryService(RcloneEnvironment rcloneEnvironment, IIaSourceResolver resolver, string dataDir)
     {
@@ -27,57 +37,87 @@ public sealed class EmbyManagedLibraryService : IDisposable
 
     public async Task ReconcileAsync(PluginOptions options, ILibraryManager libraryManager, CancellationToken cancellationToken)
     {
-        ThrowIfDisposed();
-
-        var sources = EmbySourceMapper.Map(options);
-        var mountPoint = Path.Combine(_dataDir, "mount");
-        var libraryName = options.ManagedLibraryName;
-
-        if (!options.ManagedLibraryEnabled || sources.Count == 0)
+        await _lifecycleLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            await RemoveLibraryAsync(libraryManager, cancellationToken).ConfigureAwait(false);
+            ThrowIfDisposed();
+
+            var sources = EmbySourceMapper.Map(options);
+            var mountPoint = Path.Combine(_dataDir, "mount");
+            var libraryName = options.ManagedLibraryName;
+
+            if (!options.ManagedLibraryEnabled || sources.Count == 0)
+            {
+                await RemoveLibraryAsync(libraryManager, libraryName, mountPoint, cancellationToken).ConfigureAwait(false);
+                await StopMountAsync(cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
             await StopMountAsync(cancellationToken).ConfigureAwait(false);
-            return;
+
+            var managedLibrary = new ManagedLibraryService(
+                new ProcessMountProcessFactory(),
+                _rcloneEnvironment,
+                sources,
+                _resolver,
+                mountPoint,
+                libraryName);
+            lock (_stateLock)
+                _managedLibrary = managedLibrary;
+
+            try
+            {
+                await managedLibrary.StartAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                await StopMountAsync(cancellationToken).ConfigureAwait(false);
+                throw;
+            }
+
+            if (!managedLibrary.IsRunning)
+                return;
+
+            await ReconcileLibraryAsync(libraryManager, libraryName, managedLibrary.MountPoint, cancellationToken).ConfigureAwait(false);
         }
-
-        _managedLibrary?.Dispose();
-        _managedLibrary = new ManagedLibraryService(
-            new ProcessMountProcessFactory(),
-            _rcloneEnvironment,
-            sources,
-            _resolver,
-            mountPoint,
-            libraryName);
-
-        await _managedLibrary.StartAsync(cancellationToken).ConfigureAwait(false);
-
-        if (!_managedLibrary.IsRunning)
-            return;
-
-        await ReconcileLibraryAsync(libraryManager, libraryName, _managedLibrary.MountPoint, cancellationToken).ConfigureAwait(false);
+        finally
+        {
+            _lifecycleLock.Release();
+        }
     }
 
     private async Task StopMountAsync(CancellationToken cancellationToken)
     {
-        if (_managedLibrary is null)
+        ManagedLibraryService? managedLibrary;
+        lock (_stateLock)
+        {
+            managedLibrary = _managedLibrary;
+            _managedLibrary = null;
+        }
+
+        if (managedLibrary is null)
             return;
 
         try
         {
-            await _managedLibrary.StopAsync(cancellationToken).ConfigureAwait(false);
+            await managedLibrary.StopAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            _managedLibrary.Dispose();
-            _managedLibrary = null;
+            managedLibrary.Dispose();
         }
     }
 
-    private async Task RemoveLibraryAsync(ILibraryManager libraryManager, CancellationToken cancellationToken)
+    private async Task RemoveLibraryAsync(ILibraryManager libraryManager, string name, string mountPoint, CancellationToken cancellationToken)
     {
         var folders = libraryManager.GetVirtualFolders();
         foreach (var folder in folders)
         {
+            var pluginOwned = string.Equals(folder.Name, name, StringComparison.OrdinalIgnoreCase)
+                || folder.Locations?.Any(location => string.Equals(location, mountPoint, StringComparison.OrdinalIgnoreCase)) == true;
+            if (!pluginOwned)
+                continue;
+
             if (TryParseId(folder.Id, out var id))
             {
                 try
@@ -140,22 +180,31 @@ public sealed class EmbyManagedLibraryService : IDisposable
         if (string.IsNullOrEmpty(value))
             return false;
 
-        if (long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out id))
-            return true;
-
-        if (long.TryParse(value, out id))
-            return true;
-
-        return false;
+        return long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out id)
+            || long.TryParse(value, out id);
     }
 
     public void Dispose()
     {
-        if (_disposed)
-            return;
+        _lifecycleLock.Wait();
+        try
+        {
+            if (_disposed)
+                return;
 
-        _disposed = true;
-        _managedLibrary?.Dispose();
+            _disposed = true;
+            ManagedLibraryService? managedLibrary;
+            lock (_stateLock)
+            {
+                managedLibrary = _managedLibrary;
+                _managedLibrary = null;
+            }
+            managedLibrary?.Dispose();
+        }
+        finally
+        {
+            _lifecycleLock.Release();
+        }
     }
 
     private void ThrowIfDisposed()
