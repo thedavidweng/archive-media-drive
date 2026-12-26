@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import subprocess
 from dataclasses import dataclass
-from typing import Callable, Sequence
+from typing import Callable, Iterable, Sequence
 
 from .config import ConfigError, normalize_favorites_owner, normalize_identifier
 from .model import Source
@@ -20,19 +20,52 @@ class ResolvedSource:
     identifiers: tuple[str, ...]
 
 
-def source_query(source: Source) -> str | None:
-    if source.kind == "item":
+def build_search_query(kind: str, value: str) -> str | None:
+    if kind == "item":
         return None
-    if source.kind == "collection":
-        return f"collection:{normalize_identifier(source.value)}"
-    if source.kind == "favorites":
-        return f"collection:fav-{normalize_favorites_owner(source.value)}"
-    return source.value
+    if kind == "collection":
+        return f"collection:{normalize_identifier(value)}"
+    if kind == "favorites":
+        return f"collection:fav-{normalize_favorites_owner(value)}"
+    return value
 
 
-def _parse_identifier_lines(lines: Sequence[str]) -> tuple[str, ...]:
+def source_query(source: Source) -> str | None:
+    return build_search_query(source.kind, source.value)
+
+
+def run_ia_command(
+    command: Sequence[str],
+    *,
+    ia_binary: str,
+    runner: Runner,
+    error_cls: type[Exception],
+    context: str,
+) -> str:
+    try:
+        completed = runner(
+            command,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        raise error_cls(f"failed to execute {ia_binary!r}: {exc}") from exc
+    if completed.returncode != 0:
+        detail = completed.stderr.strip() or completed.stdout.strip() or "unknown error"
+        raise error_cls(f"{context}: {detail}")
+    return completed.stdout
+
+
+def parse_identifier_lines(
+    lines: Iterable[str],
+    *,
+    cap: int | None = None,
+    error_cls: type[Exception] = IAError,
+) -> tuple[tuple[str, ...], bool]:
     identifiers: list[str] = []
     seen: set[str] = set()
+    truncated = False
     for line in lines:
         value = line.strip()
         if not value:
@@ -40,12 +73,15 @@ def _parse_identifier_lines(lines: Sequence[str]) -> tuple[str, ...]:
         try:
             identifier = normalize_identifier(value)
         except ConfigError as exc:
-            raise IAError(f"ia returned an invalid identifier: {value!r}") from exc
+            raise error_cls(f"ia returned an invalid identifier: {value!r}") from exc
         if identifier in seen:
             continue
         seen.add(identifier)
         identifiers.append(identifier)
-    return tuple(identifiers)
+        if cap is not None and len(identifiers) >= cap:
+            truncated = True
+            break
+    return tuple(identifiers), truncated
 
 
 def resolve_source(
@@ -60,16 +96,12 @@ def resolve_source(
     query = source_query(source)
     assert query is not None
     command = [ia_binary, "search", query, "--itemlist"]
-    try:
-        completed = runner(
-            command,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-    except OSError as exc:
-        raise IAError(f"failed to execute {ia_binary!r}: {exc}") from exc
-    if completed.returncode != 0:
-        detail = completed.stderr.strip() or completed.stdout.strip() or "unknown error"
-        raise IAError(f"ia search failed for {source.name!r}: {detail}")
-    return ResolvedSource(source, _parse_identifier_lines(completed.stdout.splitlines()))
+    stdout = run_ia_command(
+        command,
+        ia_binary=ia_binary,
+        runner=runner,
+        error_cls=IAError,
+        context=f"ia search failed for {source.name!r}",
+    )
+    identifiers, _ = parse_identifier_lines(stdout.splitlines())
+    return ResolvedSource(source, identifiers)
