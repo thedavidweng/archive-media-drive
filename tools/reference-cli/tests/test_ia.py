@@ -44,6 +44,10 @@ class IATests(unittest.TestCase):
         with self.assertRaises(CustomError):
             parse_identifier_lines(["not a valid identifier"], error_cls=CustomError)
 
+    def test_parse_identifier_lines_wraps_malformed_urls(self) -> None:
+        with self.assertRaisesRegex(IAError, "ia returned an invalid identifier"):
+            parse_identifier_lines(["http://[::1"])
+
     def test_run_ia_command_raises_contextual_error(self) -> None:
         def runner(*args, **kwargs):
             return subprocess.CompletedProcess(args[0], 1, "", "boom")

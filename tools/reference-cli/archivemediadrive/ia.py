@@ -4,7 +4,7 @@ import subprocess
 from dataclasses import dataclass
 from typing import Callable, Iterable, Sequence
 
-from .config import ConfigError, normalize_favorites_owner, normalize_identifier
+from .config import normalize_favorites_owner, normalize_identifier
 from .model import Source
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
@@ -52,9 +52,11 @@ def run_ia_command(
     except OSError as exc:
         raise error_cls(f"failed to execute {ia_binary!r}: {exc}") from exc
     if completed.returncode != 0:
-        detail = completed.stderr.strip() or completed.stdout.strip() or "unknown error"
+        stderr = (completed.stderr or "").strip()
+        stdout = (completed.stdout or "").strip()
+        detail = stderr or stdout or "unknown error"
         raise error_cls(f"{context}: {detail}")
-    return completed.stdout
+    return completed.stdout or ""
 
 
 def parse_identifier_lines(
@@ -72,7 +74,7 @@ def parse_identifier_lines(
             continue
         try:
             identifier = normalize_identifier(value)
-        except ConfigError as exc:
+        except ValueError as exc:
             raise error_cls(f"ia returned an invalid identifier: {value!r}") from exc
         if identifier in seen:
             continue
