@@ -9,6 +9,7 @@ public sealed class IaSourceResolver : IIaSourceResolver
     private const int PageSize = 5000;
     private const int MaxPagesSafety = 200;
     private const string SearchFields = "identifier,title,year,date,description,runtime";
+    private static readonly string EscapedSearchFields = Uri.EscapeDataString(SearchFields);
 
     private readonly HttpClient _httpClient;
     private readonly string _userAgent;
@@ -39,12 +40,13 @@ public sealed class IaSourceResolver : IIaSourceResolver
         var catalog = new List<ResolvedItem>();
         var seen = new HashSet<string>();
 
+        var baseUri = $"{SearchEndpoint}?q={Uri.EscapeDataString(query)}&fields={EscapedSearchFields}&count={PageSize}";
         string? cursor = null;
         for (var page = 1; page <= MaxPagesSafety; page++)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var uri = $"{SearchEndpoint}?q={Uri.EscapeDataString(query)}&fields={Uri.EscapeDataString(SearchFields)}&count={PageSize}";
+            var uri = baseUri;
             if (!string.IsNullOrEmpty(cursor))
                 uri += $"&cursor={Uri.EscapeDataString(cursor!)}";
 
@@ -56,6 +58,9 @@ public sealed class IaSourceResolver : IIaSourceResolver
                 var detail = root.TryGetProperty("error", out var err) ? err.ToString() : "unexpected response";
                 throw new SourceContractException($"Internet Archive search failed: {detail}");
             }
+
+            if (items.ValueKind == JsonValueKind.Array)
+                catalog.Capacity = Math.Max(catalog.Capacity, catalog.Count + items.GetArrayLength());
 
             var received = 0;
             foreach (var entry in items.EnumerateArray())
@@ -100,13 +105,20 @@ public sealed class IaSourceResolver : IIaSourceResolver
     {
         if (!entry.TryGetProperty(name, out var el))
             return null;
-        return el.ValueKind switch
+        var scalar = FirstScalar(el);
+        return scalar.ValueKind switch
         {
-            JsonValueKind.String => el.GetString(),
-            JsonValueKind.Number => el.ToString(),
-            JsonValueKind.Array when el.GetArrayLength() > 0 => el[0].ValueKind == JsonValueKind.String ? el[0].GetString() : el[0].ToString(),
+            JsonValueKind.String => scalar.GetString(),
+            JsonValueKind.Number => scalar.ToString(),
             _ => null,
         };
+    }
+
+    private static JsonElement FirstScalar(JsonElement element)
+    {
+        while (element.ValueKind == JsonValueKind.Array && element.GetArrayLength() > 0)
+            element = element[0];
+        return element;
     }
 
     private static int? ReadYear(JsonElement entry)
@@ -126,24 +138,19 @@ public sealed class IaSourceResolver : IIaSourceResolver
 
     private static int? ParseYearElement(JsonElement el)
     {
-        if (el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var number) && number is >= 1800 and <= 2100)
+        var scalar = FirstScalar(el);
+        if (scalar.ValueKind == JsonValueKind.Number && scalar.TryGetInt32(out var number) && number is >= 1800 and <= 2100)
             return number;
-        if (el.ValueKind == JsonValueKind.String)
-            return ArchiveItemPresentation.ParseYearValue(el.GetString());
-        if (el.ValueKind == JsonValueKind.Array && el.GetArrayLength() > 0)
-            return ParseYearElement(el[0]);
+        if (scalar.ValueKind == JsonValueKind.String)
+            return ArchiveItemPresentation.ParseYearValue(scalar.GetString());
         return null;
     }
 
     private static string BuildQuery(SourceDefinition source)
     {
-        return source.Kind switch
-        {
-            SourceKind.Collection => $"collection:{SourceNormalizer.NormalizeValue(SourceKind.Collection, source.Value)}",
-            SourceKind.Favorites => $"collection:fav-{SourceNormalizer.NormalizeValue(SourceKind.Favorites, source.Value)}",
-            SourceKind.Search => source.Value,
-            _ => throw new SourceContractException($"unsupported source kind for search: {source.Kind}"),
-        };
+        if (source.Kind is SourceKind.Collection or SourceKind.Favorites or SourceKind.Search)
+            return SourceQuery.For(source);
+        throw new SourceContractException($"unsupported source kind for search: {source.Kind}");
     }
 
     private async Task<JsonDocument> SendWithRetryAsync(string uri, CancellationToken cancellationToken)
@@ -163,28 +170,42 @@ public sealed class IaSourceResolver : IIaSourceResolver
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                if (attempt >= MaxRetries) throw;
-                await Task.Delay(RetryDelay + TimeSpan.FromMilliseconds(Jitter()), cancellationToken);
+                if (attempt >= MaxRetries)
+                    throw new SourceContractException("Internet Archive search timed out");
+                await Task.Delay(DelayWithJitter(RetryDelay), cancellationToken);
                 continue;
             }
 
             TimeSpan delay = RetryDelay;
+            var retryAfterTimeout = false;
             try
             {
                 if (response.IsSuccessStatusCode)
                 {
-                    using var stream = await response.Content.ReadAsStreamAsync();
-                    return await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+                    try
+                    {
+                        using var stream = await response.Content.ReadAsStreamAsync();
+                        return await JsonDocument.ParseAsync(stream, cancellationToken: timeoutCts.Token);
+                    }
+                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        if (attempt >= MaxRetries)
+                            throw new SourceContractException("Internet Archive search timed out");
+                        retryAfterTimeout = true;
+                    }
                 }
 
-                if (!IsTransient(response.StatusCode) || attempt >= MaxRetries)
-                    throw new SourceContractException($"Internet Archive search failed: {(int)response.StatusCode} {response.StatusCode}");
-
-                if (response.Headers.TryGetValues("Retry-After", out var retryAfter))
+                if (!retryAfterTimeout)
                 {
-                    var first = retryAfter.FirstOrDefault();
-                    if (first != null && int.TryParse(first, out var seconds))
-                        delay = TimeSpan.FromSeconds(seconds);
+                    if (!IsTransient(response.StatusCode) || attempt >= MaxRetries)
+                        throw new SourceContractException($"Internet Archive search failed: {(int)response.StatusCode} {response.StatusCode}");
+
+                    if (response.Headers.TryGetValues("Retry-After", out var retryAfter))
+                    {
+                        var first = retryAfter.FirstOrDefault();
+                        if (first != null && int.TryParse(first, out var seconds))
+                            delay = TimeSpan.FromSeconds(seconds);
+                    }
                 }
             }
             finally
@@ -192,9 +213,12 @@ public sealed class IaSourceResolver : IIaSourceResolver
                 response.Dispose();
             }
 
-            await Task.Delay(delay + TimeSpan.FromMilliseconds(Jitter()), cancellationToken);
+            await Task.Delay(DelayWithJitter(delay), cancellationToken);
         }
     }
+
+    private static TimeSpan DelayWithJitter(TimeSpan delay)
+        => delay + TimeSpan.FromMilliseconds(Jitter());
 
     private static int Jitter()
     {
