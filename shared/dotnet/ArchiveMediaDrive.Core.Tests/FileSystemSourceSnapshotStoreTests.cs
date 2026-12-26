@@ -56,8 +56,36 @@ public sealed class FileSystemSourceSnapshotStoreTests : IDisposable
         var loaded = await store.GetAsync(snapshot.SourceId, CancellationToken.None);
 
         Assert.Equal("café", loaded!.Items![0].Title);
-        Assert.False(File.Exists(Path.Combine(_dir, "source-with-unicode.json.new")));
+        Assert.Empty(Directory.GetFiles(_dir, "source-with-unicode.json.new*"));
         Assert.True(File.Exists(Path.Combine(_dir, "source-with-unicode.json")));
+    }
+
+    [Fact]
+    public async Task Concurrent_saves_to_the_same_source_do_not_delete_each_others_candidates()
+    {
+        var store = new FileSystemSourceSnapshotStore(_dir);
+        var first = store.SaveAsync(Snap("shared", 2000), CancellationToken.None);
+        var second = store.SaveAsync(Snap("shared", 3000), CancellationToken.None);
+
+        var errors = await Task.WhenAll(CaptureException(first), CaptureException(second));
+
+        Assert.Contains(errors, error => error is null);
+        var loaded = await store.GetAsync("shared", CancellationToken.None);
+        Assert.Contains(loaded!.Count, new[] { 2000, 3000 });
+        Assert.Empty(Directory.GetFiles(_dir, "shared.json.new*"));
+    }
+
+    private static async Task<Exception?> CaptureException(Task task)
+    {
+        try
+        {
+            await task;
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return ex;
+        }
     }
 
     [Fact]

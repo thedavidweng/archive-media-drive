@@ -156,15 +156,15 @@ public sealed class FileSystemSourceSnapshotStore : ISourceSnapshotStore
         Directory.CreateDirectory(_storeDirectory);
 
         var path = GetPath(snapshot.SourceId);
-        var temp = path + ".new";
+        var temp = path + ".new." + Guid.NewGuid().ToString("N");
         var previous = path + ".previous";
 
         try
         {
-            using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true))
+            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, useAsync: true))
             {
-                await JsonSerializer.SerializeAsync(stream, snapshot, ArchiveMediaDriveJson.Options, cancellationToken);
-                await stream.FlushAsync(cancellationToken);
+                await JsonSerializer.SerializeAsync(stream, snapshot, ArchiveMediaDriveJson.Options, cancellationToken).ConfigureAwait(false);
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
             }
 
             AtomicFile.ReplaceWithBackup(temp, path, previous);
