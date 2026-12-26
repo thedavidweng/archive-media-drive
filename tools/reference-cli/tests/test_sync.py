@@ -62,6 +62,29 @@ class SynchronizeTests(unittest.TestCase):
             with self.assertRaisesRegex(IAError, "first failure"):
                 synchronize(config, Paths(Path(directory)))
 
+    def test_failure_prevents_unstarted_sources_from_running(self) -> None:
+        sources = tuple(
+            Source(f"Source {index}", "search", f"collection:coll{index}", f"Path{index}")
+            for index in range(6)
+        )
+        config = AppConfig(sources=sources, serve=ServeConfig())
+        started: list[str] = []
+        lock = threading.Lock()
+
+        def fake_resolve_source(source: Source, *, ia_binary: str = "ia") -> ResolvedSource:
+            with lock:
+                started.append(source.name)
+            if source is sources[0]:
+                raise IAError("first failure")
+            time.sleep(0.02)
+            return ResolvedSource(source, (f"item-{source.path}",))
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(sync_module, "resolve_source", new=fake_resolve_source):
+            with self.assertRaisesRegex(IAError, "first failure"):
+                synchronize(config, Paths(Path(directory)))
+
+        self.assertEqual(set(started), {source.name for source in sources[:4]})
+
     def test_resolution_stays_bounded(self) -> None:
         sources = tuple(
             Source(f"Source {index}", "search", f"collection:coll{index}", f"Path{index}")

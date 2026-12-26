@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -49,9 +49,33 @@ def _resolve_sources(config: AppConfig, *, ia_binary: str) -> tuple[ResolvedSour
     if len(config.sources) == 1:
         return (resolve_source(config.sources[0], ia_binary=ia_binary),)
     max_workers = min(_MAX_SOURCE_WORKERS, len(config.sources))
+    results: dict[int, ResolvedSource] = {}
+    errors: dict[int, BaseException] = {}
+    next_index = 0
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = [executor.submit(resolve_source, source, ia_binary=ia_binary) for source in config.sources]
-        return tuple(future.result() for future in futures)
+        futures: dict[Future[ResolvedSource], int] = {}
+
+        def submit_waiting() -> None:
+            nonlocal next_index
+            while not errors and next_index < len(config.sources) and len(futures) < max_workers:
+                future = executor.submit(resolve_source, config.sources[next_index], ia_binary=ia_binary)
+                futures[future] = next_index
+                next_index += 1
+
+        submit_waiting()
+        while futures:
+            done, _ = wait(tuple(futures), return_when=FIRST_COMPLETED)
+            for future in done:
+                index = futures.pop(future)
+                try:
+                    results[index] = future.result()
+                except BaseException as exc:
+                    errors[index] = exc
+            submit_waiting()
+
+    if errors:
+        raise errors[min(errors)]
+    return tuple(results[index] for index in range(len(config.sources)))
 
 
 def _atomic_write(path: Path, content: str) -> None:
