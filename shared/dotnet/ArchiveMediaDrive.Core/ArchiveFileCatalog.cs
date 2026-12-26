@@ -62,12 +62,15 @@ public sealed class ArchiveFileCatalog : IArchiveFileCatalog
         try
         {
             var url = "https://archive.org/metadata/" + Uri.EscapeDataString(identifier) + "/files";
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            if (_http.Timeout != Timeout.InfiniteTimeSpan)
+                timeoutCts.CancelAfter(_http.Timeout);
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             req.Headers.TryAddWithoutValidation("User-Agent", "ArchiveMediaDrive/0.1");
-            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
             resp.EnsureSuccessStatusCode();
             using var stream = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
-            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: timeoutCts.Token).ConfigureAwait(false);
 
             var nodes = ParseFiles(identifier, doc.RootElement);
             _memory[identifier] = nodes;
