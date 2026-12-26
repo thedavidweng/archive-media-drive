@@ -74,32 +74,13 @@ public sealed class ArchiveMediaDriveService : IService
     {
         var sources = plugin.GetSourceDefinitions();
         var dataDir = plugin.DataFolderPath;
-        var gateway = new RcloneLoopbackGateway(plugin.RcloneEnvironment);
-        var store = plugin.SourceStore;
-        var snapshots = await GetSourceSummariesAsync(sources, store).ConfigureAwait(false);
-
-        RcloneProbe? probe = null;
-        try
-        {
-            probe = await gateway.ProbeAsync(default).ConfigureAwait(false);
-        }
-        catch
-        {
-        }
-
-        RcloneReceipt? receipt = null;
-        try
-        {
-            var receiptPath = plugin.RcloneEnvironment.RuntimeManager.ReceiptPath;
-            if (File.Exists(receiptPath))
-            {
-                var json = File.ReadAllText(receiptPath);
-                receipt = JsonSerializer.Deserialize<RcloneReceipt>(json, ArchiveMediaDriveJson.Options);
-            }
-        }
-        catch
-        {
-        }
+        var snapshotsTask = GetSourceSummariesAsync(sources, plugin.SourceStore);
+        var probeTask = TryProbeAsync(plugin.RcloneGateway);
+        var probe = await probeTask.ConfigureAwait(false);
+        var cacheUsageTask = GetDirectorySizeAsync(dataDir, default);
+        var receipt = TryReadReceipt(plugin);
+        await Task.WhenAll(snapshotsTask, cacheUsageTask).ConfigureAwait(false);
+        var snapshots = snapshotsTask.Result;
 
         var lastRefresh = snapshots.Count == 0 ? null : snapshots.Max(s => (DateTimeOffset?)s.LastAttempt);
         var lastError = snapshots
@@ -114,7 +95,7 @@ public sealed class ArchiveMediaDriveService : IService
             Probe = probe,
             MountRunning = plugin.ManagedLibrary.IsRunning,
             MountPath = plugin.ManagedLibrary.MountPoint,
-            CacheUsageBytes = await GetDirectorySizeAsync(dataDir, default).ConfigureAwait(false),
+            CacheUsageBytes = cacheUsageTask.Result,
             LastRefresh = lastRefresh,
             SourceCount = sources.Count,
             ItemCount = snapshots.Sum(s => s.Count),
@@ -126,11 +107,46 @@ public sealed class ArchiveMediaDriveService : IService
         };
     }
 
+    private static async Task<RcloneProbe?> TryProbeAsync(IRcloneGateway gateway)
+    {
+        try
+        {
+            return await gateway.ProbeAsync(default).ConfigureAwait(false);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static RcloneReceipt? TryReadReceipt(Plugin plugin)
+    {
+        try
+        {
+            var receiptPath = plugin.RcloneEnvironment.RuntimeManager.ReceiptPath;
+            if (!File.Exists(receiptPath))
+                return null;
+
+            var json = File.ReadAllText(receiptPath);
+            return JsonSerializer.Deserialize<RcloneReceipt>(json, ArchiveMediaDriveJson.Options);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static async Task<IReadOnlyList<SourceSnapshot>> GetSourceSummariesAsync(IReadOnlyList<SourceDefinition> sources, ISourceSnapshotStore store)
     {
         var tasks = sources.Select(s => store.GetAsync(s.Id, default)).ToList();
         var results = await Task.WhenAll(tasks).ConfigureAwait(false);
-        return results.Where(s => s is not null).Cast<SourceSnapshot>().ToList();
+        var snapshots = new List<SourceSnapshot>(results.Length);
+        foreach (var snapshot in results)
+        {
+            if (snapshot is not null)
+                snapshots.Add(snapshot);
+        }
+        return snapshots;
     }
 
     private static async Task<long> GetDirectorySizeAsync(string path, CancellationToken cancellationToken)
@@ -142,8 +158,24 @@ public sealed class ArchiveMediaDriveService : IService
 
             return Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories)
                 .AsParallel()
-                .Sum(f => new FileInfo(f).Length);
+                .Sum(GetFileLength);
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static long GetFileLength(string path)
+    {
+        try
+        {
+            return new FileInfo(path).Length;
+        }
+        catch (IOException)
+        {
+            return 0L;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return 0L;
+        }
     }
 
     private static string GetPluginVersion()

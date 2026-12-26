@@ -52,18 +52,13 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
             new ArchiveFileCatalog(sp.GetRequiredService<HttpClient>(), Path.Combine(GetDataDirectory(sp), "files")));
         serviceCollection.AddSingleton<ChannelMappingService>();
 
-        serviceCollection.AddSingleton<IReadOnlyList<SourceDefinition>>(_ =>
-        {
-            var plugin = Plugin.Instance;
-            var config = plugin?.Configuration ?? new PluginConfiguration();
-            return LoadSources(config.SourcesJson);
-        });
+        serviceCollection.AddSingleton<IReadOnlyList<SourceDefinition>>(_ => GetConfiguredSources());
 
         serviceCollection.AddSingleton<ChannelService>(sp =>
         {
             var mapping = sp.GetRequiredService<ChannelMappingService>();
             var logger = sp.GetRequiredService<ILogger<ChannelService>>();
-            return new ChannelService(mapping, () => LoadSources(Plugin.Instance?.Configuration.SourcesJson ?? "[]"), logger);
+            return new ChannelService(mapping, GetConfiguredSources, logger);
         });
 
         serviceCollection.AddSingleton<ArchiveMediaDriveChannel>();
@@ -104,7 +99,7 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
 
         serviceCollection.AddSingleton<SourceWarmupHostedService>(sp => new SourceWarmupHostedService(
             sp.GetRequiredService<ChannelMappingService>(),
-            () => LoadSources(Plugin.Instance?.Configuration.SourcesJson ?? "[]"),
+            GetConfiguredSources,
             () => Plugin.Instance?.Configuration ?? new PluginConfiguration(),
             sp.GetRequiredService<ILogger<SourceWarmupHostedService>>()));
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<SourceWarmupHostedService>());
@@ -128,6 +123,6 @@ public sealed class PluginServiceRegistrator : IPluginServiceRegistrator
         return dataDir;
     }
 
-    private static IReadOnlyList<SourceDefinition> LoadSources(string sourcesJson)
-        => SourceConfigurationParser.Parse(sourcesJson);
+    internal static IReadOnlyList<SourceDefinition> GetConfiguredSources()
+        => SourceConfigurationParser.Parse(Plugin.Instance?.Configuration.SourcesJson ?? "[]");
 }

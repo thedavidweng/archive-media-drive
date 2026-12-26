@@ -23,22 +23,35 @@ public sealed class ArchiveMediaDriveChannel : IChannel
 
         var sources = EmbySourceMapper.Map(options);
         var page = await plugin!.ChannelMapping.GetItemsAsync(query.FolderId ?? "", sources, cancellationToken);
-        var all = page.Items
-            .Where(i => i.Kind != ChannelItemKind.NonPlayable)
-            .Select(MapToChannelItemInfo)
-            .ToList();
-
-        var start = query.StartIndex ?? 0;
-        var limit = query.Limit is > 0 ? query.Limit.Value : all.Count;
-        var items = all.Skip(start).Take(limit).ToList();
-
-        return new ChannelItemResult { Items = items, TotalRecordCount = all.Count };
+        return CreatePagedResult(page.Items, query.StartIndex, query.Limit);
     }
 
     public Task<DynamicImageResponse> GetChannelImage(ImageType type, CancellationToken cancellationToken)
         => Task.FromResult(new DynamicImageResponse());
 
     public IEnumerable<ImageType> GetSupportedChannelImages() => Array.Empty<ImageType>();
+
+    public static ChannelItemResult CreatePagedResult(IReadOnlyList<ChannelItemDto> pageItems, int? startIndex, int? queryLimit)
+    {
+        var start = Math.Max(0, startIndex ?? 0);
+        var limit = queryLimit is > 0 ? queryLimit.Value : int.MaxValue;
+        var items = new List<ChannelItemInfo>(Math.Min(limit, Math.Max(0, pageItems.Count - start)));
+        var total = 0;
+
+        foreach (var dto in pageItems)
+        {
+            if (dto.Kind == ChannelItemKind.NonPlayable)
+                continue;
+
+            var playableIndex = total++;
+            if (playableIndex < start || items.Count >= limit)
+                continue;
+
+            items.Add(MapToChannelItemInfo(dto));
+        }
+
+        return new ChannelItemResult { Items = items, TotalRecordCount = total };
+    }
 
     private static ChannelItemInfo MapToChannelItemInfo(ChannelItemDto dto) => dto.Kind switch
     {
