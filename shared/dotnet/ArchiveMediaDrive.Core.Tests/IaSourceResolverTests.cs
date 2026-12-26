@@ -55,6 +55,18 @@ public sealed class IaSourceResolverTests
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
+    private sealed class NeverRespondsHandler : HttpMessageHandler
+    {
+        public int Calls;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref Calls);
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException();
+        }
+    }
+
     private static HttpResponseMessage Json(object body, HttpStatusCode code = HttpStatusCode.OK)
         => new(code) { Content = JsonContent.Create(body) };
 
@@ -152,17 +164,22 @@ public sealed class IaSourceResolverTests
     public async Task Cancellation_stops_pagination()
     {
         var page = 0;
+        using var cts = new CancellationTokenSource();
         var handler = new FakeHandler(req =>
         {
             page++;
-            if (page >= 2) throw new OperationCanceledException();
+            if (page >= 2)
+            {
+                cts.Cancel();
+                throw new OperationCanceledException();
+            }
             return Json(SearchResponse(new[] { "alpha" }, numFound: 100, start: 0, cursor: "more"));
         });
         var resolver = new IaSourceResolver(new HttpClient(handler));
 
-        await Assert.ThrowsAsync<OperationCanceledException>(() => resolver.ResolveAsync(
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => resolver.ResolveAsync(
             new SourceDefinition { Id = "s", Name = "S", Kind = SourceKind.Collection, Value = "prelinger" },
-            CancellationToken.None));
+            cts.Token));
     }
 
     [Fact]
@@ -219,6 +236,52 @@ public sealed class IaSourceResolverTests
 
         Assert.Equal(new[] { "alpha" }, result.Select(i => i.Identifier));
         Assert.True(attempts >= 2);
+    }
+
+    [Fact]
+    public async Task Stalled_response_body_timeout_after_retries_is_not_cancellation()
+    {
+        var attempts = 0;
+        var handler = new FakeHandler(_ =>
+        {
+            attempts++;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new BlockingReadStream()),
+            };
+        });
+        var resolver = new IaSourceResolver(new HttpClient(handler))
+        {
+            MaxRetries = 1,
+            RetryDelay = TimeSpan.FromMilliseconds(1),
+            RequestTimeout = TimeSpan.FromMilliseconds(100),
+        };
+
+        var ex = await Assert.ThrowsAsync<SourceContractException>(() => resolver.ResolveAsync(
+            new SourceDefinition { Id = "s", Name = "S", Kind = SourceKind.Search, Value = "x" },
+            CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.Equal(2, attempts);
+        Assert.Contains("timed out", ex.Message);
+    }
+
+    [Fact]
+    public async Task Stalled_response_headers_timeout_after_retries_is_not_cancellation()
+    {
+        var handler = new NeverRespondsHandler();
+        var resolver = new IaSourceResolver(new HttpClient(handler))
+        {
+            MaxRetries = 1,
+            RetryDelay = TimeSpan.FromMilliseconds(1),
+            RequestTimeout = TimeSpan.FromMilliseconds(100),
+        };
+
+        var ex = await Assert.ThrowsAsync<SourceContractException>(() => resolver.ResolveAsync(
+            new SourceDefinition { Id = "s", Name = "S", Kind = SourceKind.Search, Value = "x" },
+            CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.Equal(2, handler.Calls);
+        Assert.Contains("timed out", ex.Message);
     }
 
     [Fact]

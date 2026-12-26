@@ -170,7 +170,8 @@ public sealed class IaSourceResolver : IIaSourceResolver
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                if (attempt >= MaxRetries) throw;
+                if (attempt >= MaxRetries)
+                    throw new SourceContractException("Internet Archive search timed out");
                 await Task.Delay(DelayWithJitter(RetryDelay), cancellationToken);
                 continue;
             }
@@ -188,7 +189,8 @@ public sealed class IaSourceResolver : IIaSourceResolver
                     }
                     catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                     {
-                        if (attempt >= MaxRetries) throw;
+                        if (attempt >= MaxRetries)
+                            throw new SourceContractException("Internet Archive search timed out");
                         retryAfterTimeout = true;
                     }
                 }
