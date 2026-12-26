@@ -4,15 +4,14 @@ import json
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable
 
-from .config import normalize_favorites_owner, normalize_identifier
-from .ia import source_query
+from . import ia
+from .config import normalize_identifier
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 
 _REVISION_FIELDS = ("uniq", "item_last_updated")
-_FILE_FIELDS = ("name", "source", "format", "size", "mtime")
 _METADATA_KEEP = ("identifier", "title", "mediatype", "collection", "publicdate", "creator")
 
 
@@ -69,17 +68,17 @@ def sanitize_metadata(raw: dict) -> dict:
 
 def capture_identifier(identifier: str, *, ia_binary: str = "ia", runner: Runner = subprocess.run) -> dict:
     normalized = normalize_identifier(identifier)
-    metadata_cmd = [ia_binary, "metadata", normalized]
-    try:
-        completed = runner(metadata_cmd, check=False, capture_output=True, text=True)
-    except OSError as exc:
-        raise FixtureError(f"failed to execute {ia_binary!r}: {exc}") from exc
-    if completed.returncode != 0:
-        detail = completed.stderr.strip() or completed.stdout.strip() or "unknown error"
-        raise FixtureError(f"ia metadata failed for {normalized!r}: {detail}")
+    command = [ia_binary, "metadata", normalized]
+    stdout = ia.run_ia_command(
+        command,
+        ia_binary=ia_binary,
+        runner=runner,
+        error_cls=FixtureError,
+        context=f"ia metadata failed for {normalized!r}",
+    )
 
     try:
-        raw = json.loads(completed.stdout)
+        raw = json.loads(stdout)
     except json.JSONDecodeError as exc:
         raise FixtureError(f"ia metadata returned invalid JSON for {normalized!r}: {exc}") from exc
 
@@ -88,40 +87,29 @@ def capture_identifier(identifier: str, *, ia_binary: str = "ia", runner: Runner
 
 def capture_search(query: str, *, ia_binary: str = "ia", runner: Runner = subprocess.run, cap: int | None = None) -> dict:
     command = [ia_binary, "search", query, "--itemlist"]
-    try:
-        completed = runner(command, check=False, capture_output=True, text=True)
-    except OSError as exc:
-        raise FixtureError(f"failed to execute {ia_binary!r}: {exc}") from exc
-    if completed.returncode != 0:
-        detail = completed.stderr.strip() or completed.stdout.strip() or "unknown error"
-        raise FixtureError(f"ia search failed for {query!r}: {detail}")
-
-    identifiers: list[str] = []
-    seen: set[str] = set()
-    truncated = False
-    for line in completed.stdout.splitlines():
-        value = line.strip()
-        if not value:
-            continue
-        try:
-            identifier = normalize_identifier(value)
-        except Exception as exc:
-            raise FixtureError(f"ia returned an invalid identifier: {value!r}") from exc
-        if identifier in seen:
-            continue
-        seen.add(identifier)
-        identifiers.append(identifier)
-        if cap is not None and len(identifiers) >= cap:
-            truncated = True
-            break
+    stdout = ia.run_ia_command(
+        command,
+        ia_binary=ia_binary,
+        runner=runner,
+        error_cls=FixtureError,
+        context=f"ia search failed for {query!r}",
+    )
+    identifiers, truncated = ia.parse_identifier_lines(stdout.splitlines(), cap=cap, error_cls=FixtureError)
 
     return {
         "schemaVersion": 1,
         "query": query,
         "capturedAt": datetime.now(timezone.utc).isoformat(),
-        "identifiers": identifiers,
+        "identifiers": list(identifiers),
         "truncated": truncated,
     }
+
+
+def source_query_for_capture(kind: str, value: str) -> str:
+    query = ia.build_search_query(kind, value)
+    if query is None:
+        return value
+    return query
 
 
 def capture_source_search(kind: str, value: str, *, ia_binary: str = "ia", runner: Runner = subprocess.run) -> dict:
@@ -129,14 +117,6 @@ def capture_source_search(kind: str, value: str, *, ia_binary: str = "ia", runne
         raise FixtureError("item sources do not produce a search fixture")
     query = source_query_for_capture(kind, value)
     return capture_search(query, ia_binary=ia_binary, runner=runner)
-
-
-def source_query_for_capture(kind: str, value: str) -> str:
-    if kind == "collection":
-        return f"collection:{normalize_identifier(value)}"
-    if kind == "favorites":
-        return f"collection:fav-{normalize_favorites_owner(value)}"
-    return value
 
 
 def load_manifest(path: Path) -> dict:

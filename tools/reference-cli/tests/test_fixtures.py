@@ -7,7 +7,9 @@ from archivemediadrive.fixtures import (
     FixtureError,
     capture_identifier,
     capture_search,
+    capture_source_search,
     sanitize_metadata,
+    source_query_for_capture,
 )
 
 _FIXTURES_DIR = Path(__file__).resolve().parents[3] / "contracts" / "fixtures" / "ia"
@@ -97,6 +99,35 @@ class CaptureSearchTests(unittest.TestCase):
         result = capture_search("collection:prelinger", runner=_runner)
         self.assertEqual(result["identifiers"], ["beta", "alpha"])
         self.assertEqual(result["query"], "collection:prelinger")
+
+    def test_applies_cap_and_marks_result_truncated(self) -> None:
+        result = capture_search("collection:prelinger", runner=_runner, cap=1)
+        self.assertEqual(result["identifiers"], ["beta"])
+        self.assertTrue(result["truncated"])
+
+    def test_invalid_identifier_raises_fixture_error(self) -> None:
+        def runner(*args, **kwargs):
+            return subprocess.CompletedProcess(args, 0, "not a valid identifier\n", "")
+
+        with self.assertRaises(FixtureError):
+            capture_search("collection:prelinger", runner=runner)
+
+    def test_capture_source_search_uses_shared_query_builder(self) -> None:
+        commands = []
+
+        def runner(*args, **kwargs):
+            commands.append(args[0])
+            return subprocess.CompletedProcess(args, 0, "beta\n", "")
+
+        result = capture_source_search("favorites", "david", runner=runner)
+        self.assertEqual(commands[0][2], "collection:fav-david")
+        self.assertEqual(result["identifiers"], ["beta"])
+
+    def test_source_query_for_capture_remains_available(self) -> None:
+        self.assertEqual(source_query_for_capture("collection", "prelinger"), "collection:prelinger")
+        self.assertEqual(source_query_for_capture("item", "TripDown1905"), "TripDown1905")
+        with self.assertRaises(FixtureError):
+            capture_source_search("item", "TripDown1905", runner=_runner)
 
 
 class CommittedFixturesTests(unittest.TestCase):

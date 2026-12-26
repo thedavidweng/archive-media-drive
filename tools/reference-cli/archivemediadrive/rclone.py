@@ -20,6 +20,23 @@ def _quote_space_sep(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _configured_command(
+    command: Iterable[str],
+    *,
+    config_path: Path,
+    options: Iterable[str] = (),
+    extra_args: Iterable[str] = (),
+) -> list[str]:
+    return [
+        *command,
+        "--config",
+        str(config_path),
+        "--read-only",
+        *options,
+        *extra_args,
+    ]
+
+
 def _source_sections(
     resolved: Iterable[ResolvedSource], *, library_remote: str, ia_remote: str
 ) -> tuple[str, str]:
@@ -47,7 +64,7 @@ def _source_sections(
     top_upstreams: list[str] = []
     for index, path in enumerate(sorted(grouped)):
         source_remote = f"{library_remote}-src-{index}"
-        identifiers = sorted(set(grouped[path]))
+        identifiers = sorted(grouped[path])
         upstreams = " ".join(_quote_space_sep(f"{item}={ia_remote}:{item}") for item in identifiers)
         sections.append(
             f"[{source_remote}]\n"
@@ -104,21 +121,15 @@ def webdav_command(
         raise RcloneError(
             "refusing unauthenticated WebDAV on a non-loopback address; set credentials or pass --allow-public"
         )
-    command = [
-        rclone_binary,
-        "serve",
-        "webdav",
-        f"{remote_name}:",
-        "--config",
-        str(config_path),
-        "--read-only",
-        "--addr",
-        address,
-    ]
+    options = ["--addr", address]
     if user and password:
-        command.extend(["--user", user, "--pass", password])
-    command.extend(extra_args)
-    return command
+        options.extend(["--user", user, "--pass", password])
+    return _configured_command(
+        [rclone_binary, "serve", "webdav", f"{remote_name}:"],
+        config_path=config_path,
+        options=options,
+        extra_args=extra_args,
+    )
 
 
 def mount_command(
@@ -129,16 +140,11 @@ def mount_command(
     rclone_binary: str = "rclone",
     extra_args: Iterable[str] = (),
 ) -> list[str]:
-    return [
-        rclone_binary,
-        "mount",
-        f"{remote_name}:",
-        str(mountpoint),
-        "--config",
-        str(config_path),
-        "--read-only",
-        *extra_args,
-    ]
+    return _configured_command(
+        [rclone_binary, "mount", f"{remote_name}:", str(mountpoint)],
+        config_path=config_path,
+        extra_args=extra_args,
+    )
 
 
 def exec_command(command: list[str]) -> int:

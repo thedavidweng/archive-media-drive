@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from archivemediadrive.ia import ResolvedSource
 from archivemediadrive.model import Source
-from archivemediadrive.rclone import RcloneError, render_config, webdav_command
+from archivemediadrive.rclone import RcloneError, mount_command, render_config, webdav_command
 
 
 class RcloneTests(unittest.TestCase):
@@ -67,6 +67,66 @@ class RcloneTests(unittest.TestCase):
             library_remote="archive-media-drive",
         )
         self.assertIn('"item-0199=archive-media-drive-ia:item-0199"', text)
+
+    def test_webdav_command_preserves_option_order(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            os.environ,
+            {"AMD_WEBDAV_USER": "user", "AMD_WEBDAV_PASS": "pass"},
+            clear=True,
+        ):
+            config_path = Path(directory) / "rclone.conf"
+            command = webdav_command(
+                config_path=config_path,
+                remote_name="archive-media-drive",
+                address="127.0.0.1:8080",
+                allow_public=False,
+                extra_args=["--max-depth", "2"],
+            )
+        self.assertEqual(
+            command,
+            [
+                "rclone",
+                "serve",
+                "webdav",
+                "archive-media-drive:",
+                "--config",
+                str(config_path),
+                "--read-only",
+                "--addr",
+                "127.0.0.1:8080",
+                "--user",
+                "user",
+                "--pass",
+                "pass",
+                "--max-depth",
+                "2",
+            ],
+        )
+
+    def test_mount_command_uses_shared_config_options(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config_path = Path(directory) / "rclone.conf"
+            mountpoint = Path(directory) / "mount"
+            command = mount_command(
+                config_path=config_path,
+                remote_name="archive-media-drive",
+                mountpoint=mountpoint,
+                extra_args=["--vfs-cache-mode", "writes"],
+            )
+        self.assertEqual(
+            command,
+            [
+                "rclone",
+                "mount",
+                "archive-media-drive:",
+                str(mountpoint),
+                "--config",
+                str(config_path),
+                "--read-only",
+                "--vfs-cache-mode",
+                "writes",
+            ],
+        )
 
     def test_refuses_public_unauthenticated_bind(self) -> None:
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True):
