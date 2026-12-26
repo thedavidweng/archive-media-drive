@@ -12,18 +12,8 @@ public static class RcloneManifestLoader
 
     public static RcloneManifest Load(string path)
     {
-        var json = File.ReadAllText(path);
-        try
-        {
-            var manifest = JsonSerializer.Deserialize<RcloneManifest>(json, ArchiveMediaDriveJson.Options)
-                ?? throw new RcloneRuntimeException($"invalid rclone manifest: {path}");
-            manifest.Validate();
-            return manifest;
-        }
-        catch (JsonException ex)
-        {
-            throw new RcloneRuntimeException($"invalid rclone manifest: {path}", ex);
-        }
+        using var stream = File.OpenRead(path);
+        return LoadFromStream(stream, $"invalid rclone manifest: {path}");
     }
 
     public static RcloneManifest LoadFromPluginData(string pluginDataDirectory)
@@ -37,12 +27,30 @@ public static class RcloneManifestLoader
             }
             catch (RcloneRuntimeException)
             {
-                // A corrupted on-disk copy is replaced by the embedded manifest.
             }
         }
 
         ExtractToPluginData(pluginDataDirectory);
         return Load(manifestPath);
+    }
+
+    private static RcloneManifest LoadFromStream(Stream stream, string invalidMessage)
+    {
+        RcloneManifest? manifest;
+        try
+        {
+            manifest = JsonSerializer.Deserialize<RcloneManifest>(stream, ArchiveMediaDriveJson.Options);
+        }
+        catch (JsonException ex)
+        {
+            throw new RcloneRuntimeException(invalidMessage, ex);
+        }
+
+        if (manifest is null)
+            throw new RcloneRuntimeException(invalidMessage);
+
+        manifest.Validate();
+        return manifest;
     }
 
     private static void ExtractToPluginData(string pluginDataDirectory)
@@ -53,25 +61,16 @@ public static class RcloneManifestLoader
         Directory.CreateDirectory(manifestDirectory);
 
         var assembly = typeof(RcloneManifestLoader).GetTypeInfo().Assembly;
-
-        using var manifestStream = assembly.GetManifestResourceStream(ManifestResourceName)
-            ?? throw new RcloneRuntimeException("embedded rclone manifest is missing");
-        var manifestJson = ReadAllText(manifestStream);
-        var manifest = JsonSerializer.Deserialize<RcloneManifest>(manifestJson, ArchiveMediaDriveJson.Options)
-            ?? throw new RcloneRuntimeException("embedded rclone manifest is invalid");
-        manifest.Validate();
-
-        using var licenseStream = assembly.GetManifestResourceStream(LicenseResourceName)
-            ?? throw new RcloneRuntimeException("embedded license is missing");
-        var licenseText = ReadAllText(licenseStream);
-
         var tempManifest = Path.Combine(manifestDirectory, $"manifest.json.new-{Guid.NewGuid():N}");
         var tempLicense = Path.Combine(manifestDirectory, $"LICENSE.new-{Guid.NewGuid():N}");
 
         try
         {
-            File.WriteAllText(tempManifest, manifestJson);
-            File.WriteAllText(tempLicense, licenseText);
+            CopyResourceToFile(assembly, ManifestResourceName, tempManifest, "embedded rclone manifest is missing");
+            using (var manifestStream = File.OpenRead(tempManifest))
+                LoadFromStream(manifestStream, "embedded rclone manifest is invalid");
+
+            CopyResourceToFile(assembly, LicenseResourceName, tempLicense, "embedded license is missing");
 
             ReplaceOrMove(tempManifest, manifestPath);
             ReplaceOrMove(tempLicense, licensePath);
@@ -81,6 +80,14 @@ public static class RcloneManifestLoader
             TryDelete(tempManifest);
             TryDelete(tempLicense);
         }
+    }
+
+    private static void CopyResourceToFile(Assembly assembly, string resourceName, string destination, string missingMessage)
+    {
+        using var source = assembly.GetManifestResourceStream(resourceName)
+            ?? throw new RcloneRuntimeException(missingMessage);
+        using var output = File.Create(destination);
+        source.CopyTo(output);
     }
 
     private static void ReplaceOrMove(string source, string destination)
@@ -95,12 +102,6 @@ public static class RcloneManifestLoader
         {
             File.Move(source, destination);
         }
-    }
-
-    private static string ReadAllText(Stream stream)
-    {
-        using var reader = new StreamReader(stream);
-        return reader.ReadToEnd();
     }
 
     private static void TryDelete(string path)

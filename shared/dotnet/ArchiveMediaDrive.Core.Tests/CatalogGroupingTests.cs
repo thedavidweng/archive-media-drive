@@ -107,6 +107,36 @@ public sealed class CatalogGroupingTests
     }
 
     [Fact]
+    public void Boundary_years_use_the_extreme_decades()
+    {
+        var items = new[]
+        {
+            new ResolvedItem { Identifier = "first", Title = "First", Year = 1880 },
+            new ResolvedItem { Identifier = "last", Title = "Last", Year = 2030 },
+        };
+
+        var groups = CatalogGrouping.BuildGroups(items);
+
+        Assert.Equal(new[] { "y1880", "y2030" }, groups.Select(g => g.Key));
+        Assert.Equal(new[] { "first" }, CatalogGrouping.SelectGroup(items, "y1880").Select(i => i.Identifier));
+        Assert.Equal(new[] { "last" }, CatalogGrouping.SelectGroup(items, "y2030").Select(i => i.Identifier));
+    }
+
+    [Fact]
+    public void Malformed_group_keys_select_nothing()
+    {
+        var items = new[]
+        {
+            new ResolvedItem { Identifier = "a", Title = "Alpha", Year = 1947 },
+            new ResolvedItem { Identifier = "b", Title = "Beta" },
+        };
+
+        Assert.Empty(CatalogGrouping.SelectGroup(items, "y1940/1947/extra"));
+        Assert.Empty(CatalogGrouping.SelectGroup(items, "nB/"));
+        Assert.Empty(CatalogGrouping.SelectGroup(items, "not-a-group"));
+    }
+
+    [Fact]
     public void Nonsense_years_are_treated_as_undated()
     {
         var groups = CatalogGrouping.BuildGroups(new[]

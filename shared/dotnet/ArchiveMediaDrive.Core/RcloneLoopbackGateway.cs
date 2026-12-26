@@ -153,27 +153,9 @@ public sealed class RcloneLoopbackGateway : IRcloneGateway
 
     public async Task<IReadOnlyList<RawNode>> ListAsync(string identifier, string relativePath, CancellationToken cancellationToken)
     {
-        ValidateIdentifier(identifier);
-        ValidateRelativePath(relativePath);
-
+        var input = CreateRemoteInput(identifier, relativePath);
         var process = await GetProcessAsync(cancellationToken);
-        var input = JsonSerializer.Serialize(new
-        {
-            fs = $"{RemotePrefix}:{identifier}",
-            remote = relativePath,
-        });
-
-        string output;
-        try
-        {
-            output = await process.ExecuteAsync("operations/list", input, cancellationToken);
-        }
-        catch (RcloneProcessException ex)
-        {
-            throw new RcloneGatewayException(ex.Message, ex);
-        }
-
-        using var doc = JsonDocument.Parse(output);
+        using var doc = await ExecuteJsonAsync(process, "operations/list", input, cancellationToken);
         if (!doc.RootElement.TryGetProperty("list", out var list))
             return Array.Empty<RawNode>();
 
@@ -201,27 +183,9 @@ public sealed class RcloneLoopbackGateway : IRcloneGateway
 
     public async Task<Uri> GetPublicLinkAsync(string identifier, string relativePath, CancellationToken cancellationToken)
     {
-        ValidateIdentifier(identifier);
-        ValidateRelativePath(relativePath);
-
+        var input = CreateRemoteInput(identifier, relativePath);
         var process = await GetProcessAsync(cancellationToken);
-        var input = JsonSerializer.Serialize(new
-        {
-            fs = $"{RemotePrefix}:{identifier}",
-            remote = relativePath,
-        });
-
-        string output;
-        try
-        {
-            output = await process.ExecuteAsync("operations/publiclink", input, cancellationToken);
-        }
-        catch (RcloneProcessException ex)
-        {
-            throw new RcloneGatewayException(ex.Message, ex);
-        }
-
-        using var doc = JsonDocument.Parse(output);
+        using var doc = await ExecuteJsonAsync(process, "operations/publiclink", input, cancellationToken);
         string? link = null;
         if (doc.RootElement.TryGetProperty("url", out var urlEl)) link = urlEl.GetString();
         else if (doc.RootElement.TryGetProperty("link", out var linkEl)) link = linkEl.GetString();
@@ -237,23 +201,39 @@ public sealed class RcloneLoopbackGateway : IRcloneGateway
     {
         var process = await GetProcessAsync(cancellationToken);
 
-        string output;
-        try
-        {
-            output = await process.ExecuteAsync("core/version", "{}", cancellationToken);
-        }
-        catch (RcloneProcessException ex)
-        {
-            throw new RcloneGatewayException(ex.Message, ex);
-        }
-
-        using var doc = JsonDocument.Parse(output);
+        using var doc = await ExecuteJsonAsync(process, "core/version", "{}", cancellationToken);
         return new RcloneProbe
         {
             Version = doc.RootElement.TryGetProperty("version", out var v) ? v.GetString() ?? "" : "",
             Platform = doc.RootElement.TryGetProperty("os", out var o) ? o.GetString() ?? "" : "",
             Architecture = doc.RootElement.TryGetProperty("arch", out var a) ? a.GetString() ?? "" : "",
         };
+    }
+
+    private static string CreateRemoteInput(string identifier, string relativePath)
+    {
+        ValidateIdentifier(identifier);
+        ValidateRelativePath(relativePath);
+        return JsonSerializer.Serialize(new
+        {
+            fs = $"{RemotePrefix}:{identifier}",
+            remote = relativePath,
+        });
+    }
+
+    private static async Task<JsonDocument> ExecuteJsonAsync(IRcloneProcess process, string command, string input, CancellationToken cancellationToken)
+    {
+        string output;
+        try
+        {
+            output = await process.ExecuteAsync(command, input, cancellationToken);
+        }
+        catch (RcloneProcessException ex)
+        {
+            throw new RcloneGatewayException(ex.Message, ex);
+        }
+
+        return JsonDocument.Parse(output);
     }
 
     private async Task<IRcloneProcess> GetProcessAsync(CancellationToken cancellationToken)

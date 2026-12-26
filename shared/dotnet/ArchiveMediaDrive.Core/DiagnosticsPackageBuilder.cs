@@ -43,13 +43,8 @@ public sealed class DiagnosticsPackageBuilder : IDiagnosticsPackageBuilder
 
         using var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
 
-        var configJson = JsonSerializer.Serialize(context.Sources, ArchiveMediaDriveJson.Options);
-        await AddJsonEntryAsync(zip, "config.json", configJson, cancellationToken);
-
-        var receiptJson = context.Receipt is not null
-            ? JsonSerializer.Serialize(context.Receipt, ArchiveMediaDriveJson.Options)
-            : "{}";
-        await AddJsonEntryAsync(zip, "receipt.json", receiptJson, cancellationToken);
+        await AddJsonEntryAsync(zip, "config.json", context.Sources, cancellationToken);
+        await AddJsonEntryAsync(zip, "receipt.json", context.Receipt ?? new object(), cancellationToken);
 
         var rcloneInfo = new
         {
@@ -58,7 +53,7 @@ public sealed class DiagnosticsPackageBuilder : IDiagnosticsPackageBuilder
             architecture = context.Probe?.Architecture ?? string.Empty,
             executableHash = context.Receipt?.ExecutableSha256 ?? string.Empty,
         };
-        await AddJsonEntryAsync(zip, "rclone.json", JsonSerializer.Serialize(rcloneInfo, ArchiveMediaDriveJson.Options), cancellationToken);
+        await AddJsonEntryAsync(zip, "rclone.json", rcloneInfo, cancellationToken);
 
         var status = new
         {
@@ -75,13 +70,11 @@ public sealed class DiagnosticsPackageBuilder : IDiagnosticsPackageBuilder
             itemCount = context.ItemCount,
             lastError = context.LastError ?? string.Empty,
         };
-        await AddJsonEntryAsync(zip, "status.json", JsonSerializer.Serialize(status, ArchiveMediaDriveJson.Options), cancellationToken);
-
-        var summary = JsonSerializer.Serialize(context.SourceSummaries, ArchiveMediaDriveJson.Options);
-        await AddJsonEntryAsync(zip, "source-summary.json", summary, cancellationToken);
+        await AddJsonEntryAsync(zip, "status.json", status, cancellationToken);
+        await AddJsonEntryAsync(zip, "source-summary.json", context.SourceSummaries, cancellationToken);
 
         if (context.RecentLogs is not null)
-            await AddTextEntryAsync(zip, "logs.txt", RedactLogs(context.RecentLogs), cancellationToken);
+            await AddLogEntryAsync(zip, "logs.txt", context.RecentLogs, cancellationToken);
     }
 
     private static string GetRuntimeStatus(DiagnosticsPackageContext context)
@@ -92,31 +85,31 @@ public sealed class DiagnosticsPackageBuilder : IDiagnosticsPackageBuilder
         return "ok";
     }
 
-    private static async Task AddJsonEntryAsync(ZipArchive zip, string name, string json, CancellationToken cancellationToken)
+    private static async Task AddJsonEntryAsync<T>(ZipArchive zip, string name, T value, CancellationToken cancellationToken)
     {
-        var redacted = RedactJson(json);
-        await AddTextEntryAsync(zip, name, redacted, cancellationToken);
+        var utf8 = JsonSerializer.SerializeToUtf8Bytes(value, ArchiveMediaDriveJson.Options);
+        using var document = JsonDocument.Parse(utf8);
+        var entry = zip.CreateEntry(name, CompressionLevel.Optimal);
+        using var stream = entry.Open();
+        using var writer = new Utf8JsonWriter(stream);
+        WriteRedacted(document.RootElement, writer, false);
+        await writer.FlushAsync(cancellationToken);
     }
 
-    private static async Task AddTextEntryAsync(ZipArchive zip, string name, string content, CancellationToken cancellationToken)
+    private static async Task AddLogEntryAsync(ZipArchive zip, string name, IReadOnlyList<string> logs, CancellationToken cancellationToken)
     {
         var entry = zip.CreateEntry(name, CompressionLevel.Optimal);
         using var stream = entry.Open();
-        var bytes = Encoding.UTF8.GetBytes(content);
-        await stream.WriteAsync(bytes, 0, bytes.Length, cancellationToken);
+        using var writer = new StreamWriter(stream, new UTF8Encoding(false));
+        foreach (var line in logs)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await writer.WriteLineAsync(SecretLogPattern.Replace(line, "$1=<redacted>"));
+        }
+        await writer.FlushAsync();
     }
 
-    private static string RedactJson(string json)
-    {
-        using var doc = JsonDocument.Parse(json);
-        using var ms = new MemoryStream();
-        using var writer = new Utf8JsonWriter(ms);
-        WriteRedacted(doc.RootElement, writer, false, null);
-        writer.Flush();
-        return Encoding.UTF8.GetString(ms.ToArray());
-    }
-
-    private static void WriteRedacted(JsonElement element, Utf8JsonWriter writer, bool isSecretValue, string? propertyName)
+    private static void WriteRedacted(JsonElement element, Utf8JsonWriter writer, bool isSecretValue)
     {
         if (isSecretValue)
         {
@@ -130,16 +123,15 @@ public sealed class DiagnosticsPackageBuilder : IDiagnosticsPackageBuilder
                 writer.WriteStartObject();
                 foreach (var property in element.EnumerateObject())
                 {
-                    var secret = IsSecretProperty(property.Name);
                     writer.WritePropertyName(property.Name);
-                    WriteRedacted(property.Value, writer, secret, property.Name);
+                    WriteRedacted(property.Value, writer, IsSecretProperty(property.Name));
                 }
                 writer.WriteEndObject();
                 break;
             case JsonValueKind.Array:
                 writer.WriteStartArray();
                 foreach (var item in element.EnumerateArray())
-                    WriteRedacted(item, writer, false, propertyName);
+                    WriteRedacted(item, writer, false);
                 writer.WriteEndArray();
                 break;
             case JsonValueKind.String:
@@ -171,19 +163,5 @@ public sealed class DiagnosticsPackageBuilder : IDiagnosticsPackageBuilder
     private static bool IsSecretProperty(string name)
     {
         return SecretPropertyPattern.IsMatch(name);
-    }
-
-    private static string RedactLogs(IReadOnlyList<string> logs)
-    {
-        if (logs.Count == 0)
-            return string.Empty;
-
-        var sb = new StringBuilder();
-        foreach (var line in logs)
-        {
-            var redacted = SecretLogPattern.Replace(line, "$1=<redacted>");
-            sb.AppendLine(redacted);
-        }
-        return sb.ToString();
     }
 }
