@@ -48,10 +48,13 @@ public sealed class SourceRefreshService
         {
             var resolved = await _resolver.ResolveAsync(source, cancellationToken);
             var limited = SortAndLimit(resolved);
+            var identifiers = new List<string>(limited.Count);
+            foreach (var item in limited)
+                identifiers.Add(item.Identifier);
             var snapshot = new SourceSnapshot(
                 source.Id,
                 query,
-                limited.Select(i => i.Identifier).ToList(),
+                identifiers,
                 now,
                 now,
                 limited.Count,
@@ -145,7 +148,7 @@ public sealed class FileSystemSourceSnapshotStore : ISourceSnapshotStore
         }
 
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
-        var snapshot = await JsonSerializer.DeserializeAsync<SourceSnapshot>(stream, ArchiveMediaDriveJson.Options, cancellationToken);
+        var snapshot = await JsonSerializer.DeserializeAsync<SourceSnapshot>(stream, ArchiveMediaDriveJson.Options, cancellationToken).ConfigureAwait(false);
         if (snapshot is not null)
             _cache[path] = new CachedSnapshot(info.LastWriteTimeUtc.Ticks, info.Length, snapshot);
         return snapshot;

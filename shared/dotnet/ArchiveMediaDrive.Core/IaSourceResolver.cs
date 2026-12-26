@@ -9,6 +9,7 @@ public sealed class IaSourceResolver : IIaSourceResolver
     private const int PageSize = 5000;
     private const int MaxPagesSafety = 200;
     private const string SearchFields = "identifier,title,year,date,description,runtime";
+    private static readonly string EscapedSearchFields = Uri.EscapeDataString(SearchFields);
 
     private readonly HttpClient _httpClient;
     private readonly string _userAgent;
@@ -39,12 +40,13 @@ public sealed class IaSourceResolver : IIaSourceResolver
         var catalog = new List<ResolvedItem>();
         var seen = new HashSet<string>();
 
+        var baseUri = $"{SearchEndpoint}?q={Uri.EscapeDataString(query)}&fields={EscapedSearchFields}&count={PageSize}";
         string? cursor = null;
         for (var page = 1; page <= MaxPagesSafety; page++)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var uri = $"{SearchEndpoint}?q={Uri.EscapeDataString(query)}&fields={Uri.EscapeDataString(SearchFields)}&count={PageSize}";
+            var uri = baseUri;
             if (!string.IsNullOrEmpty(cursor))
                 uri += $"&cursor={Uri.EscapeDataString(cursor!)}";
 
@@ -56,6 +58,9 @@ public sealed class IaSourceResolver : IIaSourceResolver
                 var detail = root.TryGetProperty("error", out var err) ? err.ToString() : "unexpected response";
                 throw new SourceContractException($"Internet Archive search failed: {detail}");
             }
+
+            if (items.ValueKind == JsonValueKind.Array)
+                catalog.Capacity = Math.Max(catalog.Capacity, catalog.Count + items.GetArrayLength());
 
             var received = 0;
             foreach (var entry in items.EnumerateArray())
@@ -171,22 +176,34 @@ public sealed class IaSourceResolver : IIaSourceResolver
             }
 
             TimeSpan delay = RetryDelay;
+            var retryAfterTimeout = false;
             try
             {
                 if (response.IsSuccessStatusCode)
                 {
-                    using var stream = await response.Content.ReadAsStreamAsync();
-                    return await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+                    try
+                    {
+                        using var stream = await response.Content.ReadAsStreamAsync();
+                        return await JsonDocument.ParseAsync(stream, cancellationToken: timeoutCts.Token);
+                    }
+                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        if (attempt >= MaxRetries) throw;
+                        retryAfterTimeout = true;
+                    }
                 }
 
-                if (!IsTransient(response.StatusCode) || attempt >= MaxRetries)
-                    throw new SourceContractException($"Internet Archive search failed: {(int)response.StatusCode} {response.StatusCode}");
-
-                if (response.Headers.TryGetValues("Retry-After", out var retryAfter))
+                if (!retryAfterTimeout)
                 {
-                    var first = retryAfter.FirstOrDefault();
-                    if (first != null && int.TryParse(first, out var seconds))
-                        delay = TimeSpan.FromSeconds(seconds);
+                    if (!IsTransient(response.StatusCode) || attempt >= MaxRetries)
+                        throw new SourceContractException($"Internet Archive search failed: {(int)response.StatusCode} {response.StatusCode}");
+
+                    if (response.Headers.TryGetValues("Retry-After", out var retryAfter))
+                    {
+                        var first = retryAfter.FirstOrDefault();
+                        if (first != null && int.TryParse(first, out var seconds))
+                            delay = TimeSpan.FromSeconds(seconds);
+                    }
                 }
             }
             finally

@@ -64,7 +64,7 @@ public sealed class ArchiveFileCatalog : IArchiveFileCatalog
             var url = "https://archive.org/metadata/" + Uri.EscapeDataString(identifier) + "/files";
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             req.Headers.TryAddWithoutValidation("User-Agent", "ArchiveMediaDrive/0.1");
-            using var resp = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
+            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
             resp.EnsureSuccessStatusCode();
             using var stream = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
             using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -112,7 +112,7 @@ public sealed class ArchiveFileCatalog : IArchiveFileCatalog
             nodes.Add(new RawNode
             {
                 Kind = RawNodeKind.File,
-                Name = Path.GetFileName(name),
+                Name = name,
                 Path = name,
                 Identifier = identifier,
                 Size = size,
@@ -151,14 +151,33 @@ public sealed class ArchiveFileCatalog : IArchiveFileCatalog
         try
         {
             Directory.CreateDirectory(_cacheDirectory);
-            var payload = new { result = nodes.Select(n => new { name = n.Path, size = n.Size?.ToString(), format = n.Format }) };
             var finalPath = DiskPath(identifier)!;
             var tempPath = finalPath + ".tmp." + Guid.NewGuid().ToString("N");
             try
             {
-                using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true))
+                using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, useAsync: true))
                 {
-                    await JsonSerializer.SerializeAsync(stream, payload, ArchiveMediaDriveJson.Options, cancellationToken).ConfigureAwait(false);
+                    var writer = new Utf8JsonWriter(stream);
+                    writer.WriteStartObject();
+                    writer.WritePropertyName("result");
+                    writer.WriteStartArray();
+                    foreach (var node in nodes)
+                    {
+                        writer.WriteStartObject();
+                        writer.WriteString("name", node.Path);
+                        if (node.Size is { } size)
+                            writer.WriteString("size", size.ToString());
+                        else
+                            writer.WriteNull("size");
+                        if (node.Format is { } format)
+                            writer.WriteString("format", format);
+                        else
+                            writer.WriteNull("format");
+                        writer.WriteEndObject();
+                    }
+                    writer.WriteEndArray();
+                    writer.WriteEndObject();
+                    await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
                     await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
                 }
 

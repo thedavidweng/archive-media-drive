@@ -23,6 +23,38 @@ public sealed class IaSourceResolverTests
         }
     }
 
+    private sealed class BlockingReadStream : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return 0;
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
     private static HttpResponseMessage Json(object body, HttpStatusCode code = HttpStatusCode.OK)
         => new(code) { Content = JsonContent.Create(body) };
 
@@ -148,6 +180,37 @@ public sealed class IaSourceResolverTests
         {
             MaxRetries = 3,
             RetryDelay = TimeSpan.FromMilliseconds(1),
+        };
+
+        var result = await resolver.ResolveAsync(
+            new SourceDefinition { Id = "s", Name = "S", Kind = SourceKind.Search, Value = "x" },
+            CancellationToken.None);
+
+        Assert.Equal(new[] { "alpha" }, result.Select(i => i.Identifier));
+        Assert.True(attempts >= 2);
+    }
+
+    [Fact]
+    public async Task Stalled_response_body_uses_request_timeout_and_retries()
+    {
+        var attempts = 0;
+        var handler = new FakeHandler(_ =>
+        {
+            attempts++;
+            if (attempts == 1)
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StreamContent(new BlockingReadStream()),
+                };
+            }
+            return Json(SearchResponse(new[] { "alpha" }, numFound: 1, start: 0));
+        });
+        var resolver = new IaSourceResolver(new HttpClient(handler))
+        {
+            MaxRetries = 2,
+            RetryDelay = TimeSpan.FromMilliseconds(1),
+            RequestTimeout = TimeSpan.FromMilliseconds(100),
         };
 
         var result = await resolver.ResolveAsync(
