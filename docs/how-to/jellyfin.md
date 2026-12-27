@@ -19,8 +19,8 @@ On first use, the plugin downloads a pinned official rclone build, verifies its 
 ## Configure
 
 1. Open the dashboard and go to **Plugins → ArchiveMediaDrive**.
-2. Enter your Sources as a JSON array in the **Sources JSON** field. See the [Source reference](../reference/sources.md) for the format.
-3. Keep **Channel mode enabled** selected for normal use.
+2. Enter your Sources as a JSON array in the **Sources** field. See the [Source reference](../reference/sources.md) for the format.
+3. Keep **Enable Channel mode** selected for normal use.
 4. Select **Save**.
 
 Example Sources JSON:
@@ -59,7 +59,7 @@ Before you enable it:
 
 Then:
 
-1. Select **Managed Library mode enabled**.
+1. Select **Enable Managed Library mode**.
 2. Set the library display name. The default is `Internet Archive`.
 3. Select **Save**.
 
