@@ -9,8 +9,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: false
+  # Manual PR reruns must not displace a fresh PR run, even while it is pending.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && (github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || format('rerun-{0}', github.run_id)) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 jobs:
   contracts:
@@ -153,7 +154,10 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
-      - run: dotnet build plugins/emby/ArchiveMediaDrive.Emby/ArchiveMediaDrive.Emby.csproj --configuration Release
+      - run: dotnet restore --locked-mode ArchiveMediaDrive.sln
+      - run: dotnet build ArchiveMediaDrive.sln --no-restore
+      - run: dotnet build plugins/emby/ArchiveMediaDrive.Emby/ArchiveMediaDrive.Emby.csproj --configuration Release --no-restore
+      - run: dotnet test plugins/emby/ArchiveMediaDrive.Emby.Tests/ArchiveMediaDrive.Emby.Tests.csproj --configuration Release --no-restore
 
   rclone-integration:
     timeout-minutes: 60
