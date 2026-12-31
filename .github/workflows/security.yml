@@ -52,7 +52,7 @@ jobs:
           category: "/language:${{ matrix.language }}"
 
   dependency-review:
-    timeout-minutes: 60
+    timeout-minutes: 10
     name: Dependency review
     runs-on: ubuntu-slim
     if: github.event_name == 'pull_request'
