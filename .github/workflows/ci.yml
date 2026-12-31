@@ -117,8 +117,12 @@ jobs:
         run: |
           unzip -q repo/plugin.video.archivemediadrive/*.zip -d "$RUNNER_TEMP/kodi-addons"
           unzip -q repo/repository.archivemediadrive/*.zip -d "$RUNNER_TEMP/kodi-addons"
-      - run: kodi-addon-checker --branch omega --skip-dependency-checks "$RUNNER_TEMP/kodi-addons/plugin.video.archivemediadrive"
-      - run: kodi-addon-checker --branch omega --skip-dependency-checks "$RUNNER_TEMP/kodi-addons/repository.archivemediadrive"
+      - name: Check both add-ons
+        run: |
+          kodi-addon-checker --branch omega --skip-dependency-checks "$RUNNER_TEMP/kodi-addons/plugin.video.archivemediadrive" &
+          plugin=$!
+          kodi-addon-checker --branch omega --skip-dependency-checks "$RUNNER_TEMP/kodi-addons/repository.archivemediadrive"
+          wait "$plugin"
 
   dotnet-core:
     timeout-minutes: 60

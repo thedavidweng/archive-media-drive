@@ -54,7 +54,7 @@ jobs:
   dependency-review:
     timeout-minutes: 60
     name: Dependency review
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
