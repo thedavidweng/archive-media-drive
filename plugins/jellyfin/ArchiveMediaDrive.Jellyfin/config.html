@@ -10,7 +10,6 @@
             <div class="content-primary">
                 <form class="amdConfigForm">
                     <h2>ArchiveMediaDrive</h2>
-                    <p>Configure Internet Archive sources for Jellyfin.</p>
 
                     <div class="inputContainer">
                         <label for="SourcesJson">Sources</label>
@@ -22,7 +21,7 @@
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label>
                             <input type="checkbox" id="ChannelEnabled" name="ChannelEnabled" is="emby-checkbox">
-                            <span>Channel mode enabled</span>
+                            <span>Enable Channel mode</span>
                         </label>
                         <div class="fieldDescription">Browse Internet Archive items through the Jellyfin Channel interface.</div>
                     </div>
@@ -30,7 +29,7 @@
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label>
                             <input type="checkbox" id="ManagedLibraryEnabled" name="ManagedLibraryEnabled" is="emby-checkbox">
-                            <span>Managed Library mode enabled</span>
+                            <span>Enable Managed Library mode</span>
                         </label>
                         <div class="fieldDescription">Mount Internet Archive content as a read-only Jellyfin library via rclone. Requires FUSE (Linux), WinFsp (Windows), or macOS mount support.</div>
                     </div>
@@ -38,13 +37,12 @@
                     <div class="inputContainer">
                         <label for="ManagedLibraryName">Managed Library name</label>
                         <input type="text" id="ManagedLibraryName" name="ManagedLibraryName" class="emu-textbox" value="Internet Archive">
-                        <div class="fieldDescription">Display name for the managed library folder.</div>
                     </div>
 
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label>
                             <input type="checkbox" id="NightlyWarmupEnabled" name="NightlyWarmupEnabled" is="emby-checkbox">
-                            <span>Nightly refresh enabled</span>
+                            <span>Enable nightly refresh</span>
                         </label>
                         <div class="fieldDescription">Refresh stale or soon-to-be-stale sources overnight so browsing stays fast.</div>
                     </div>
@@ -52,7 +50,7 @@
                     <div class="inputContainer">
                         <label for="NightlyWarmupHour">Nightly refresh hour</label>
                         <input type="number" id="NightlyWarmupHour" name="NightlyWarmupHour" class="emu-textbox" min="0" max="23" value="4">
-                        <div class="fieldDescription">Hour of the day (0-23, server local time) when the nightly refresh starts.</div>
+                        <div class="fieldDescription">0-23, server local time.</div>
                     </div>
 
                     <button type="submit" is="emby-button" class="raised button-submit block">
